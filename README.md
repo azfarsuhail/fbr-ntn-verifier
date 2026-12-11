@@ -74,12 +74,17 @@ The app opens at http://127.0.0.1:8501. It listens only on this computer (see `.
 **Home** lists the four steps below and highlights the next one to do. The app works on a phone as well as a
 desktop: on a phone, the page menu is behind the `»` button at the top left.
 
-1. **FBR lists**: click **Load list** (later, **Check for update**) for each list.
+1. **Update FBR lists** (on Home or the FBR lists page): the computer running the app downloads both lists
+   straight from FBR. Nobody needs to download or upload them, including users connected through the tunnel.
    * The first Income Tax import takes about 5–8 minutes: a 171 MB download, then about 3 minutes to parse.
-   * Later clicks download only when FBR has published a newer file. The app compares Last-Modified and size,
-     then the SHA-256 checksum.
-   * If the automatic download fails, download the file yourself from FBR and use **Load a file you downloaded
-     yourself** (`.xlsx`, `.csv` or `.zip`).
+   * Later clicks download a list only when FBR has published a newer file. The app compares Last-Modified and
+     size, then the SHA-256 checksum, so an unchanged list is skipped in seconds.
+   * Only one update runs at a time. If someone else already started one, you'll see "An update is already
+     running".
+   * If FBR's server is slow, the app retries and resumes the download. Progress and retries appear on the Logs
+     page.
+   * Last resort, only if updates keep failing: download the file from FBR yourself and use **Only if the update
+     keeps failing: load a file yourself** (`.xlsx`, `.csv` or `.zip`).
 2. **Check a list**:
    1. Upload an `.xlsx`, `.xls` or `.csv` file. A blank template is available on the page.
    2. Confirm or change the detected NTN/CNIC column, and review the rows that can't be read or that repeat a
@@ -148,8 +153,8 @@ Notes:
 * `cloudflared` must run on the same computer, not in a Docker container that can't reach the host's
   `127.0.0.1`.
 * Cloudflare's free plan rejects uploads over **100 MB**. Client lists are far smaller, but the 171 MB Income
-  Tax ATL manual import won't go through the tunnel. Use **Check for update** instead, which downloads on the
-  server, or do the manual import from the computer itself.
+  Tax ATL file can't be loaded by hand through the tunnel. You don't need to: **Update FBR lists** downloads it
+  on the server.
 * Behind any proxy, the app treats every request as remote. It is local only when the browser opens
   `127.0.0.1` / `localhost` directly. This also blocks DNS-rebinding tricks.
 
