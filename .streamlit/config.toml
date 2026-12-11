@@ -1,0 +1,10 @@
+# Local-only by default: taxpayer data must not be reachable from the network.
+[server]
+address = "127.0.0.1"
+enableCORS = true
+enableXsrfProtection = true
+maxUploadSize = 400   # MB; the manually imported Income Tax ATL is ~170 MB
+
+[browser]
+serverAddress = "127.0.0.1"
+gatherUsageStats = false
