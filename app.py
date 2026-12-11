@@ -1,5 +1,6 @@
 """FBR NTN Batch Verifier: Streamlit UI.  Run:  streamlit run app.py"""
 import logging
+import time
 from datetime import date, datetime, timezone
 
 import pandas as pd
@@ -12,11 +13,11 @@ from database.models import DatasetType, IdType, ProfileStatus, StRegistration, 
 from processors import export_handler, file_handler, taxpayer_profile
 from processors.export_handler import escape_markdown as md
 from processors.identifier_validator import normalize
-from services import dataset_manager, verification_service
+from services import access, app_logging, dataset_manager, verification_service
 from services.fbr_client import FbrSourceError
 
-logging.basicConfig(filename=config.LOG_PATH, level=logging.INFO,
-                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+app_logging.setup_logging()
+log = logging.getLogger("app")
 st.set_page_config(page_title="FBR NTN Verifier", page_icon=":material/fact_check:", layout="centered")
 conn = connect()
 
@@ -143,6 +144,7 @@ def page_check():
     try:
         df = file_handler.read_input(up.name, up.getvalue())
     except file_handler.InputFileError as e:
+        log.warning("Input file rejected: %s", e)
         st.error(f"{md(e)}. Fix the file and upload it again.")
         return
 
@@ -271,6 +273,7 @@ def page_results():
             if st.button("Save copies to the exports folder", icon=":material/save:", width="stretch"):
                 (config.EXPORT_DIR / f"Master Report {stamp}.xlsx").write_bytes(xlsx)
                 (config.EXPORT_DIR / f"Master Report {stamp}.csv").write_bytes(csv)
+                log.info("Saved Master Report %s (.xlsx and .csv) to %s", stamp, config.EXPORT_DIR)
                 st.toast(f"Saved to {config.EXPORT_DIR}")
 
     counts = {k: len(f(df)) for k, f in FILTERS.items()}
@@ -417,6 +420,7 @@ def page_lists():
                                                         lambda frac, msg: bar.progress(frac or 0.0, msg))
                     status.update(label=res.message, state="complete")
                 except dataset_manager.DatasetError as e:
+                    log.error("Manual dataset import failed: %s", e)
                     status.update(label="File not loaded", state="error")
                     st.error(md(e))
 
@@ -439,6 +443,7 @@ def _refresh(t, name, force):
             res = dataset_manager.refresh(conn, t, progress=lambda f, m: bar.progress(f or 0.0, m), force=force)
             status.update(label=res.message, state="complete")
         except (FbrSourceError, dataset_manager.DatasetError) as e:
+            log.error("%s update failed: %s", name, e)
             status.update(label=f"{name} not updated", state="error")
             st.error(f"{md(e)}\n\nYou can download the file yourself and use **Load a file you downloaded yourself**.")
 
@@ -447,8 +452,14 @@ def _refresh(t, name, force):
 
 def page_privacy():
     st.title("History and privacy")
-    st.write(f"Everything stays on this computer, in `{config.DB_PATH}`. The app only goes online to download "
-             f"FBR's public lists. Logs never contain full NTNs or CNICs.")
+    st.write(f"Everything is stored only on this computer, in `{config.DB_PATH}`. The app only goes online to "
+             f"download FBR's public lists. Logs never contain full NTNs or CNICs. People using the app through "
+             f"Cloudflare Tunnel see the same data after signing in.")
+    if st.session_state.get("signed_in"):
+        if st.button("Sign out", icon=":material/logout:"):
+            log.info("Remote user signed out (%s)", access.client_id(st.context.headers))
+            st.session_state.clear()
+            st.rerun()
     jobs = repo.jobs(conn, 20)
     h = repo.history(conn)
     with st.expander(f"Past checks ({len(jobs)})"):
@@ -489,6 +500,87 @@ def page_privacy():
                     st.rerun()
 
 
+# ---------------------------------------------------------------- Logs
+
+LOG_VIEWS = {"Everything": "DEBUG", "Warnings and errors": "WARNING", "Errors only": "ERROR"}
+
+
+def page_logs():
+    st.set_page_config(layout="wide")
+    st.title("Logs")
+    st.caption(f"Saved in {config.LOG_PATH} (up to 20 MB, oldest removed first). "
+               f"Full NTNs and CNICs are never logged.")
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        view = st.segmented_control("Show", list(LOG_VIEWS), default="Warnings and errors", required=True)
+        q = st.text_input("Search", placeholder="Text to find", width=260)
+        live = st.toggle("Live", True, help="Refresh every 2 seconds")
+        lines = st.selectbox("Entries", [100, 300, 1000], index=1, width=110)
+
+    @st.fragment(run_every=2 if live else None)
+    def show():
+        entries = app_logging.tail_entries()
+        errors = len(app_logging.at_least(entries, "ERROR"))
+        warnings = len(app_logging.at_least(entries, "WARNING")) - errors
+        shown = app_logging.at_least(entries, LOG_VIEWS[view])
+        if q:
+            shown = [e for e in shown if q.lower() in e.text.lower()]
+        shown = shown[-lines:]
+        with st.container(horizontal=True, gap="small"):
+            st.badge(f"{errors} errors", color="red" if errors else "gray")
+            st.badge(f"{warnings} warnings", color="orange" if warnings else "gray")
+            st.badge(f"Updated {datetime.now():%H:%M:%S}" if live else "Paused", color="gray")
+        with st.container(height=560, autoscroll=True, border=True):
+            if shown:
+                st.code("\n".join(e.text for e in shown), language=None, wrap_lines=True)
+            else:
+                st.caption("Nothing logged yet for this filter.")
+
+    show()
+    if config.LOG_PATH.exists():
+        st.download_button("Download log file", config.LOG_PATH.read_bytes(), "fbr-verifier.log", "text/plain",
+                           icon=":material/download:")
+
+
+# ---------------------------------------------------------------- Remote access gate
+
+@st.cache_resource
+def _throttle() -> access.Throttle:
+    return access.Throttle()  # shared by all sessions, so reloading the page doesn't reset the count
+
+
+def require_access() -> None:
+    """Local browser passes. Anything through a tunnel or proxy needs FBR_APP_PASSWORD."""
+    headers = st.context.headers
+    if access.is_local(headers) or st.session_state.get("signed_in"):
+        return
+    client = access.client_id(headers)
+    if not access.password_usable(config.APP_PASSWORD):
+        log.warning("Refused remote access from %s: FBR_APP_PASSWORD is not set", client)
+        st.title("Remote access is off")
+        st.write("This app holds taxpayer data, so it can only be opened through a tunnel once a password is set. "
+                 f"On the computer running it, add `FBR_APP_PASSWORD` (at least {access.MIN_PASSWORD_LENGTH} "
+                 "characters) to the `.env` file and restart the app.")
+        st.stop()
+    st.title("Sign in")
+    with st.form("sign_in"):
+        given = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
+    if submitted:
+        throttle = _throttle()
+        if throttle.locked(client):
+            log.warning("Sign-in blocked for %s: too many wrong passwords", client)
+            st.error("Too many wrong passwords. Try again in 15 minutes.")
+        elif throttle.check(client, given, config.APP_PASSWORD):
+            log.info("Remote sign-in from %s", client)
+            st.session_state["signed_in"] = True
+            st.rerun()
+        else:
+            log.warning("Wrong password from %s", client)
+            time.sleep(1)  # slows guessing
+            st.error("Wrong password.")
+    st.stop()
+
+
 PAGES = {
     "home": st.Page(page_home, title="Home", icon=":material/home:", default=True),
     "check": st.Page(page_check, title="Check a list", icon=":material/upload_file:", url_path="check"),
@@ -496,5 +588,13 @@ PAGES = {
     "manual": st.Page(page_manual, title="Manual checks", icon=":material/how_to_reg:", url_path="manual"),
     "lists": st.Page(page_lists, title="FBR lists", icon=":material/database:", url_path="lists"),
     "privacy": st.Page(page_privacy, title="Privacy", icon=":material/lock:", url_path="privacy"),
+    "logs": st.Page(page_logs, title="Logs", icon=":material/receipt_long:", url_path="logs"),
 }
-st.navigation(list(PAGES.values()), position="top").run()
+require_access()
+page = st.navigation(list(PAGES.values()), position="top")
+try:
+    page.run()
+except Exception as e:  # st.stop/rerun/switch_page are BaseException and pass through untouched
+    log.exception("Unhandled error on page '%s'", page.title)
+    st.error(f"Something went wrong: {md(e)}. The full details are on the Logs page.")
+    st.page_link(PAGES["logs"], label="Open logs", icon=":material/receipt_long:")
