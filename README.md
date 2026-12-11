@@ -1,0 +1,194 @@
+# FBR NTN Batch Verifier
+
+A local Windows app that checks up to 1,000 Pakistani NTNs/CNICs against **official FBR data**. It produces a
+formatted Excel report and a CSV, and keeps the verification history in a local SQLite database.
+
+Everything runs on your computer. The only network traffic is downloading FBR's two public Active Taxpayer
+List files. The app never sends per-taxpayer requests to FBR, and it never sends taxpayer data anywhere.
+
+---
+
+## 1. What FBR actually exposes (investigated 11 Dec 2026)
+
+| Need | Official source | Access | How this app uses it |
+|---|---|---|---|
+| Income Tax ATL | `https://download.fbr.gov.pk/IT/ATL_IT.xlsx`, linked from fbr.gov.pk → *Download Active Taxpayer List (ATL)* (`/Downloads/?id=3901`) | **Public file, no login, no CAPTCHA.** About 171 MB. 21 sheets (`Part1…Part21`), about 8.3M rows. FBR updates it weekly. | Downloaded automatically, cached, indexed locally |
+| Sales Tax ATL | `https://download.fbr.gov.pk/ST/ATL_ST.xlsx` (`/Downloads/?id=77772`) | **Public file, no login, no CAPTCHA.** About 6 MB, about 187k rows | Downloaded automatically, cached, indexed locally |
+| Taxpayer Profile Inquiry | IRIS → *Online Verifications* → *Taxpayer Profile Inquiry* (`https://iris.fbr.gov.pk/#verifications`) | **CAPTCHA on every lookup. FBR documents no API.** | **Human-assisted**: a person looks each record up on IRIS and enters the result in the app |
+| Single ATL lookups (IT / ST) | IRIS *Active Taxpayer List (Income Tax / Sales Tax)* | CAPTCHA on every lookup | Not used. The downloadable lists answer the same question for the whole batch at once |
+| IRIS "Active Taxpayer Lists - Downloads" | IRIS | "Verify Captcha to Enable Downloads" | Fallback: download by hand, then use **Datasets → Import** |
+| Legacy portal `e.fbr.gov.pk/esbn/Verification` | — | Now shows "please visit IRIS" for income-tax verification | Not used |
+| SMS `ATL <CNIC/NTN>` to 9966 | — | Manual, one per message | Not used |
+
+**Observed file layouts** (the parser finds the header row on every sheet and matches columns by name):
+
+* **Income Tax ATL**: `SR_NO | NTN | NAME | BUSINESS_NAME`. The `NTN` cell can hold any of these forms:
+  `1234567-8` (NTN + check digit), `A123456-7`, `3520212345671` (CNIC), `1234567 / 3520212345671` (NTN and
+  CNIC), or `1234567 / AB1234567` (NTN and passport number). The file has no taxpayer-category column.
+* **NTNs are 7 characters, and about 35% start with a letter** (`A`–`K`, `Z`, …) followed by 6 digits, in
+  both lists.
+* **Sales Tax ATL**: `SR | NTN | CNIC | NAME | BUSINESSNAME`. The file has no STRN column.
+
+**Limits that follow from what FBR publishes:**
+
+* **Sales tax registration** comes only from a human-verified IRIS profile. It is **never** inferred from the
+  Sales Tax ATL. Until someone checks IRIS, the value is `Unknown`.
+* **Taxpayer type**: when a CNIC is involved, either as the input or on the ATL row, the type is `Individual`,
+  because FBR publishes CNICs only for individuals. Company and AOP come only from the IRIS profile. Otherwise
+  the type stays `Unknown`.
+* **Inactive**: the ATL lists only active taxpayers. When an identifier is absent from a list it was checked
+  against, the app reports **`Not Found`**. It never reports `Inactive`.
+* Many individuals appear on the Income Tax ATL **by CNIC only**. A 7-digit NTN of such a person shows
+  `Not Found`, and the record's remarks say so. Check those people by CNIC.
+* Passport numbers and registration/incorporation numbers are not supported as input.
+
+## 2. Status meanings
+
+| Field | Values |
+|---|---|
+| Income Tax / Sales Tax ATL | **Active**: on the official list. **Not Found**: the list was loaded and searched, and the identifier is absent. **Unknown**: not checked, no list loaded, or an error occurred. **Inactive**: never produced automatically. |
+| Sales Tax Registration | **Registered** / **Not Registered**: only from a human-verified IRIS profile. **Unknown**: otherwise. |
+| Profile Verification | **Verified**: a person confirmed the profile on IRIS. **Pending**: waiting for that check. **Failed**: IRIS showed no record, or the identifier is invalid. |
+
+A failed check is never reported as inactive or unregistered.
+
+## 3. Install (Windows)
+
+You need Python 3.12 or newer from python.org.
+
+```powershell
+cd fbr-ntn-verifier
+py -3 -m venv .venv
+.\.venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+## 4. Run
+
+```powershell
+.\.venv\Scripts\activate
+streamlit run app.py
+```
+
+The app opens at http://127.0.0.1:8501. It listens only on this computer (see `.streamlit/config.toml`). Then:
+
+1. **Datasets**: click **Check & update Income Tax ATL**, then **Check & update Sales Tax ATL**.
+   * The first Income Tax import takes about 5–8 minutes: a 171 MB download, then about 3 minutes to parse.
+   * Later clicks download only when FBR has published a newer file. The app compares Last-Modified and size,
+     then the SHA-256 checksum.
+   * If the automatic download fails, download the file yourself from FBR and use **Import a manually
+     downloaded official file** (`.xlsx`, `.csv` or `.zip`).
+2. **Upload & Verify**:
+   1. Drop an `.xlsx`, `.xls` or `.csv` file and check the preview.
+   2. Confirm or change the auto-detected NTN/CNIC column, and review the invalid and duplicate rows.
+   3. Choose which checks to run and which records to process: all, only records missing data, or only failed
+      records.
+   4. Tick the confirmation box and click **Start verification**.
+3. **Results**: filter and search the table, then download **Master Report.xlsx** or **.csv**.
+4. **Manual Profile Verification**: for each pending taxpayer, look them up on IRIS (you solve the CAPTCHA),
+   type in what IRIS shows, and save. Re-run the verification to include those results in the report.
+5. **History & Privacy**: see past verifications, or delete all local history (and, optionally, the cached
+   datasets).
+
+## 5. Reports
+
+**Master Report.xlsx** has six sheets: All Results, Summary Statistics, Invalid Identifiers, Duplicate
+Identifiers, Pending Verification and Processing Errors. Each sheet has:
+
+* a frozen header row and filters;
+* sized columns;
+* colour-coded statuses;
+* identifiers stored as text, so leading zeros are kept;
+* the verification date and the data source for each record.
+
+The Summary sheet also lists each dataset's publication date, download time, URL and checksum.
+
+**Master Report.csv** is the same data in one flat table, encoded as UTF-8 with a BOM. If you open the CSV
+directly in Excel, it shows 13-digit CNICs in scientific notation. Use the `.xlsx` file in Excel.
+
+## 6. Identifier rules
+
+* `35202-1234567-1`, `3520212345671` → CNIC, 13 digits, which cannot start with 0.
+* `1234567`, `1234567-8`, `A123456`, `a123456-7` → NTN. The check digit is dropped because the ATL lists
+  match on the 7-character NTN. Letters are upper-cased.
+* `123456` (6 digits) → NTN with the leading zero restored (`0123456`). The row is flagged so you can confirm
+  it, because spreadsheets often drop leading zeros.
+* `12345678` (8 digits, no dash) → invalid. It is ambiguous, so write it as `1234567-8`.
+* `3.52E+12` → invalid: Excel already lost the digits, so fix the source file.
+* Input files are read entirely as text. Identifiers are never turned into numbers.
+* NTN and CNIC lookups are kept separate, so a 7-digit NTN can never match a CNIC.
+
+## 7. Project layout
+
+```
+app.py                      Streamlit UI (6 pages)
+config.py                   paths, official URLs, limits (overridable via .env)
+processors/
+  identifier_validator.py   normalize/validate NTN & CNIC, log masking
+  file_handler.py           read input as text, detect the identifier column
+  income_tax_atl.py         IT ATL layout → typed index entries
+  sales_tax_atl.py          ST ATL layout → typed index entries
+  taxpayer_profile.py       human-assisted IRIS profile workflow
+  result_merger.py          status rules (Active / Not Found / Unknown …), summary stats
+  export_handler.py         Master Report.xlsx / .csv
+services/
+  fbr_client.py             HEAD + resumable download (FBR's server drops long transfers), retries with back-off
+  dataset_manager.py        cache, checksum, parse (xlsx/csv/zip), atomic import
+  verification_service.py   the batch pipeline and processing modes
+database/
+  db.py                     SQLite schema
+  models.py                 enums + pydantic models
+  repository.py             all SQL
+data/                       SQLite DB, cached ATL files, app.log   (git-ignored)
+exports/                    saved reports                          (git-ignored)
+tests/                      pytest, synthetic data only
+```
+
+**Storage.** SQLite has the tables `taxpayers`, `verifications`, `datasets` and `processing_jobs`, plus
+`atl_entries`, the indexed copy of the active lists.
+
+* `taxpayers` has a unique key on the identifier, so each taxpayer is stored once. Every run adds rows to
+  `verifications`, which keeps the full history.
+* Importing a list replaces the old one in a single transaction. If the new file is corrupt, the previous list
+  stays active.
+* The indexed lists use about 0.5–1 GB of disk space. Only the current raw file of each list is kept.
+
+## 8. Tests
+
+```powershell
+.\.venv\Scripts\python -m pytest -q
+```
+
+The tests cover:
+
+* CNIC, NTN and invalid identifiers, and keeping leading zeros;
+* duplicate rows;
+* matching against the Income Tax and Sales Tax lists, including records missing from a list;
+* NTN and CNIC never matching each other;
+* Unknown when a check is off or no list is loaded, and the Pending profile status;
+* CSV and Excel input, including corrupt and oversized files;
+* the Excel and CSV reports;
+* network failures, HTML returned instead of a file, and resuming an interrupted download;
+* dataset caching, and keeping the previous list when an import fails.
+
+All test data is synthetic.
+
+## 9. Security & compliance
+
+* The app uses official FBR sources only and no third-party APIs. It never bypasses a CAPTCHA and never calls
+  undocumented IRIS endpoints.
+* It stores no credentials, because none are needed. It sends one HEAD request and one download per list, with
+  polite retries.
+* The UI listens on 127.0.0.1 only. Streamlit usage statistics are off.
+* Report cells that start with `=`, `+`, `-` or `@` get a leading apostrophe, so Excel cannot run them as formulas.
+* Logs mask identifiers to their last 4 digits.
+* Taxpayer data stays in `data/`, which git ignores. You can delete it from **History & Privacy**.
+* You are responsible for handling taxpayer data in line with FBR's terms of use and applicable Pakistani law.
+
+## 10. If FBR changes something
+
+* **The file URL moves.** Set `FBR_ATL_INCOME_URL` / `FBR_ATL_SALES_URL` in `.env`, or use the manual import.
+* **The columns change.** Parsing fails with "No header row with columns ['NTN'] found …", and the previously
+  imported list stays active. Update `REQUIRED_COLUMNS` / `entries_from_row` in `processors/*_atl.py`.
+* **FBR publishes an official profile API.** Add it in `processors/taxpayer_profile.py`. The rest of the
+  pipeline already reads profile results from the `taxpayers` table.
