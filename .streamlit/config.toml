@@ -8,3 +8,18 @@ maxUploadSize = 400   # MB; the manually imported Income Tax ATL is ~170 MB
 [browser]
 serverAddress = "127.0.0.1"
 gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"   # hide developer chrome (Deploy, rerun) from accountants using the app
+
+[theme]
+base = "light"
+primaryColor = "#0B5D3B"            # ledger green
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#EEF3F0"
+textColor = "#15241D"
+greenColor = "#0B7A4B"
+orangeColor = "#B26A00"
+redColor = "#B42318"
+baseRadius = "0.5rem"
+headingFontSizes = ["2rem", "1.5rem", "1.25rem"]   # default 2.75rem h1 wraps titles to two lines on phones
