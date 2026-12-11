@@ -5,6 +5,7 @@ import threading
 import time
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+LOOPBACK_PEERS = {None, "127.0.0.1", "::1"}  # Streamlit reports a loopback peer as None
 # Any of these means the request came through a proxy or tunnel, whatever the Host header says.
 PROXY_HEADERS = ("Cf-Ray", "Cf-Connecting-Ip", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-Ip", "Forwarded")
 MIN_PASSWORD_LENGTH = 12
@@ -18,7 +19,12 @@ def _get(headers, name: str) -> str:
     return ""
 
 
-def is_local(headers) -> bool:
+def is_local(headers, peer_ip: str | None) -> bool:
+    """Local only if all three hold: the socket peer is loopback (not spoofable by headers; catches LAN access if
+    the app is ever bound to 0.0.0.0), the Host is a local name (catches DNS rebinding), and no proxy added its
+    headers (catches cloudflared, which itself connects from 127.0.0.1)."""
+    if peer_ip not in LOOPBACK_PEERS:
+        return False
     host = _get(headers, "Host").lower()
     host = host[: host.find("]") + 1] if host.startswith("[") else host.split(":")[0]  # drop the port
     return host in LOCAL_HOSTS and not any(_get(headers, h) for h in PROXY_HEADERS)

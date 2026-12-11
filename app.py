@@ -18,6 +18,9 @@ from services.fbr_client import FbrSourceError
 
 app_logging.setup_logging()
 log = logging.getLogger("app")
+if str(st.get_option("server.address") or "") not in ("127.0.0.1", "localhost", "::1"):
+    log.warning("Server is not bound to loopback (server.address=%r); remote visitors still need FBR_APP_PASSWORD",
+                st.get_option("server.address"))
 st.set_page_config(page_title="FBR NTN Verifier", page_icon=":material/fact_check:", layout="centered")
 conn = connect()
 
@@ -551,7 +554,7 @@ def _throttle() -> access.Throttle:
 def require_access() -> None:
     """Local browser passes. Anything through a tunnel or proxy needs FBR_APP_PASSWORD."""
     headers = st.context.headers
-    if access.is_local(headers) or st.session_state.get("signed_in"):
+    if access.is_local(headers, st.context.ip_address) or st.session_state.get("signed_in"):
         return
     client = access.client_id(headers)
     if not access.password_usable(config.APP_PASSWORD):

@@ -2,18 +2,26 @@ from services.access import Throttle, client_id, is_local, password_usable
 
 
 def test_direct_local_browser_is_local():
-    assert is_local({"Host": "127.0.0.1:8501"})
-    assert is_local({"host": "localhost:8501"})
+    assert is_local({"Host": "127.0.0.1:8501"}, None)
+    assert is_local({"host": "localhost:8501"}, "127.0.0.1")
+    assert is_local({"Host": "[::1]:8501"}, "::1")
+
+
+def test_lan_peer_is_remote_even_with_spoofed_local_host():
+    # app accidentally bound to 0.0.0.0: a LAN machine sends Host: localhost and no proxy headers
+    assert not is_local({"Host": "localhost:8501"}, "192.168.1.50")
+    assert not is_local({"Host": "127.0.0.1:8501"}, "203.0.113.7")
 
 
 def test_tunnel_and_proxies_are_remote():
-    assert not is_local({"Host": "abc.trycloudflare.com", "Cf-Ray": "x", "Cf-Connecting-Ip": "1.2.3.4"})
+    # cloudflared connects from 127.0.0.1, so the proxy headers are what mark it remote
+    assert not is_local({"Host": "abc.trycloudflare.com", "Cf-Ray": "x", "Cf-Connecting-Ip": "1.2.3.4"}, None)
     # cloudflared configured to rewrite Host to localhost still adds Cloudflare headers
-    assert not is_local({"Host": "127.0.0.1:8501", "Cf-Ray": "x"})
-    assert not is_local({"Host": "localhost:8501", "X-Forwarded-For": "1.2.3.4"})
+    assert not is_local({"Host": "127.0.0.1:8501", "Cf-Ray": "x"}, None)
+    assert not is_local({"Host": "localhost:8501", "X-Forwarded-For": "1.2.3.4"}, None)
     # DNS rebinding: attacker's hostname pointing at 127.0.0.1
-    assert not is_local({"Host": "evil.example:8501"})
-    assert not is_local({})
+    assert not is_local({"Host": "evil.example:8501"}, None)
+    assert not is_local({}, None)
 
 
 def test_client_id():
