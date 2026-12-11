@@ -1,5 +1,6 @@
 """FBR NTN Batch Verifier: Streamlit UI.  Run:  streamlit run app.py"""
 import logging
+import threading
 import time
 from datetime import date, datetime, timezone
 
@@ -95,9 +96,10 @@ def page_home():
     loaded = all(repo.active_dataset(conn, t) for t in LISTS)
     pending = len(repo.pending_profiles(conn))
 
+    show_update_result()
     steps = [
-        ("Load FBR's lists", "Done" if loaded else "Needed first", loaded, "lists",
-         "Update lists" if loaded else "Load lists", ":material/cloud_download:"),
+        ("Get FBR's lists", "Done" if loaded else "Needed first", loaded, "lists",
+         "Update FBR lists" if loaded else "Download FBR lists", ":material/cloud_download:"),
         ("Upload your list", f"Last: {md(st.session_state.get('run_file'))}" if run else "Excel or CSV, up to 1,000 rows",
          bool(run), "check", "Check a list", ":material/upload_file:"),
         ("Review and download", f"{run.stats['Valid identifiers']} checked" if run else "After your first check",
@@ -111,7 +113,10 @@ def page_home():
             with st.container(horizontal=True, vertical_alignment="center"):
                 st.markdown(f"**{i}. {title}**")
                 st.badge(detail, color="green" if done else "gray")
-            go(key, action, icon, primary=i == next_step, disabled=key == "results" and not run)
+            if key == "lists":  # runs here on the server; nothing to upload
+                update_button(action, primary=i == next_step)
+            else:
+                go(key, action, icon, primary=i == next_step, disabled=key == "results" and not run)
 
     with st.container(border=True):
         st.markdown("**FBR lists in use**")
@@ -133,8 +138,9 @@ TEMPLATE = "NTN or CNIC,Client name\n1234567,Example company\n35202-1234567-1,Ex
 def page_check():
     st.title("Check a list")
     if not all(repo.active_dataset(conn, t) for t in LISTS):
+        show_update_result()
         st.warning("FBR's lists aren't loaded yet, so results would show Unknown.")
-        go("lists", "Load FBR's lists first", ":material/cloud_download:", primary=True)
+        update_button("Download FBR lists", primary=True)
 
     with st.container(border=True):
         st.markdown("**1. Upload**")
@@ -394,8 +400,13 @@ def _save_profiles(records: list[dict]):
 
 def page_lists():
     st.title("FBR lists")
-    st.write("FBR publishes both Active Taxpayer Lists every week. The app downloads a list only when FBR "
-             "has a newer one. The Income Tax list is large: the first load takes 5 to 8 minutes.")
+    st.write("FBR publishes both Active Taxpayer Lists every week. **Update FBR lists** makes this computer "
+             "download them straight from FBR, only when FBR has a newer copy, so you never need to download or "
+             "upload them yourself. The first download of the Income Tax list takes 5 to 8 minutes.")
+    show_update_result()
+    loaded = all(repo.active_dataset(conn, t) for t in LISTS)
+    update_button("Update FBR lists" if loaded else "Download FBR lists", primary=True,
+                  force=st.session_state.get("force_reload", False))
     for t, name in LISTS.items():
         d, label, color = list_state(t)
         with st.container(border=True):
@@ -405,27 +416,21 @@ def page_lists():
             if d:
                 st.caption(f"Published {nice_date(d['effective_date'])}, {d['record_count']:,} NTNs and CNICs. "
                            f"Last checked {local_time(d['downloaded_at'])}.")
-            if st.button("Check for update" if d else "Load list", key=f"dl_{t}", icon=":material/sync:",
-                         type="secondary" if d else "primary"):
-                _refresh(t, name, force=st.session_state.get("force_reload", False))
 
-    with st.expander("Load a file you downloaded yourself"):
-        st.caption(f"If the automatic download fails, download the file from FBR's "
-                   f"[ATL page]({config.ATL_DOWNLOAD_PAGE}) or IRIS and add it here.")
+    with st.expander("Only if the update keeps failing: load a file yourself"):
+        st.caption(f"Download the file from FBR's [ATL page]({config.ATL_DOWNLOAD_PAGE}) or IRIS and add it here. "
+                   f"Through Cloudflare Tunnel, files over 100 MB (the Income Tax list) are rejected.")
         t = st.selectbox("Which list", list(LISTS), format_func=LISTS.get)
         eff = st.date_input("Date FBR published it", date.today())
         f = st.file_uploader("Official file (.xlsx, .csv or .zip)", type=["xlsx", "csv", "zip"], key="ds_upload")
         if f and st.button("Load this file", type="primary"):
-            with st.status(f"Loading {f.name}", expanded=True) as status:
-                bar = st.progress(0.0)
-                try:
-                    res = dataset_manager.import_manual(conn, t, f.name, f.getvalue(), eff.isoformat(),
-                                                        lambda frac, msg: bar.progress(frac or 0.0, msg))
-                    status.update(label=res.message, state="complete")
-                except dataset_manager.DatasetError as e:
-                    log.error("Manual dataset import failed: %s", e)
-                    status.update(label="File not loaded", state="error")
-                    st.error(md(e))
+            if not _update_lock().acquire(blocking=False):
+                st.info("A list update is already running. Try again when it finishes.")
+                return
+            try:
+                _import_file(t, f, eff)
+            finally:
+                _update_lock().release()
 
     with st.expander("Advanced"):
         st.checkbox("Reload even if FBR's file hasn't changed", key="force_reload")
@@ -439,16 +444,64 @@ def page_lists():
                          hide_index=True, width="stretch")
 
 
-def _refresh(t, name, force):
-    with st.status(f"Updating {name}", expanded=True) as status:
+@st.cache_resource
+def _update_lock() -> threading.Lock:
+    return threading.Lock()  # one list update at a time across every user and tab
+
+
+def update_button(label: str, primary: bool = False, force: bool = False) -> None:
+    if st.button(label, icon=":material/cloud_download:", type="primary" if primary else "secondary",
+                 width="stretch" if is_phone() else "content", key=f"update_{label}"):
+        update_lists(force)
+
+
+def update_lists(force: bool = False) -> None:
+    """Server-side download of both official lists. Unchanged lists are skipped after one HEAD request."""
+    lock = _update_lock()
+    if not lock.acquire(blocking=False):
+        st.info("An update is already running, maybe started by someone else. Check back in a few minutes.")
+        return
+    results = []
+    try:
+        log.info("List update started (force=%s)", force)
+        for t, name in LISTS.items():
+            with st.status(f"Updating {name}", expanded=True) as status:
+                bar = st.progress(0.0)
+                try:
+                    res = dataset_manager.refresh(conn, t, progress=lambda f, m: bar.progress(f or 0.0, m),
+                                                  force=force)
+                    status.update(label=res.message, state="complete")
+                    results.append(("ok", res.message))
+                except (FbrSourceError, dataset_manager.DatasetError) as e:
+                    log.error("%s update failed: %s", name, e)
+                    status.update(label=f"{name} not updated", state="error")
+                    results.append(("error", f"{name} not updated: {e}"))
+    finally:
+        lock.release()
+    st.session_state["update_result"] = results
+    st.rerun()  # redraw the page so the list badges show the new state
+
+
+def show_update_result() -> None:
+    for kind, msg in st.session_state.pop("update_result", []):
+        if kind == "ok":
+            st.success(md(msg), icon=":material/check_circle:")
+        else:
+            st.error(f"{md(msg)}\n\nTry again later. If it keeps failing, FBR may have moved the file: see "
+                     f"**Only if the update keeps failing** on the FBR lists page.")
+
+
+def _import_file(t, f, eff) -> None:
+    with st.status(f"Loading {f.name}", expanded=True) as status:
         bar = st.progress(0.0)
         try:
-            res = dataset_manager.refresh(conn, t, progress=lambda f, m: bar.progress(f or 0.0, m), force=force)
+            res = dataset_manager.import_manual(conn, t, f.name, f.getvalue(), eff.isoformat(),
+                                                lambda frac, msg: bar.progress(frac or 0.0, msg))
             status.update(label=res.message, state="complete")
-        except (FbrSourceError, dataset_manager.DatasetError) as e:
-            log.error("%s update failed: %s", name, e)
-            status.update(label=f"{name} not updated", state="error")
-            st.error(f"{md(e)}\n\nYou can download the file yourself and use **Load a file you downloaded yourself**.")
+        except dataset_manager.DatasetError as e:
+            log.error("Manual dataset import failed: %s", e)
+            status.update(label="File not loaded", state="error")
+            st.error(md(e))
 
 
 # ---------------------------------------------------------------- Privacy
