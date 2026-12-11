@@ -20,6 +20,10 @@ ATL_SALES_DIR = _path("FBR_ATL_SALES_DIR", DATA_DIR / "atl_sales_tax")
 EXPORT_DIR = _path("FBR_EXPORT_DIR", BASE_DIR / "exports")
 DB_PATH = Path(os.getenv("FBR_DB_PATH", str(DATA_DIR / "fbr_verifier.db")))
 LOG_PATH = DATA_DIR / "app.log"
+LOG_LEVEL = os.getenv("FBR_LOG_LEVEL", "INFO").upper()
+
+# Required before the app can be used through Cloudflare Tunnel or any other proxy (12+ characters).
+APP_PASSWORD = os.getenv("FBR_APP_PASSWORD", "")
 
 # Official FBR sources (verified 2026-12-11).
 # fbr.gov.pk "Download Active Taxpayer List (ATL)" page links these as Downloads/?id=3901 (IT) and id=77772 (ST),
