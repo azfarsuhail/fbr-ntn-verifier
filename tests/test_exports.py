@@ -54,3 +54,12 @@ def test_formula_injection_is_defused(loaded):
     assert values[0].startswith("'=") and values[1].startswith("'@")
     assert all(ws.cell(row=r, column=2).data_type == "s" for r in range(2, ws.max_row + 1))
     assert b"'=HYPERLINK" in export_handler.build_csv(res.rows)
+
+
+def test_escape_markdown_neutralises_links_images_and_shortcodes():
+    from processors.export_handler import escape_markdown
+    out = escape_markdown('![x](http://evil/?d=1) [a](b) <img> :material/home: $x$ **b**')
+    for raw in ("![", "](", "<img>", "$x$", "**"):
+        assert raw not in out
+    assert "\\:material/home\\:" in out  # shortcode colons escaped, so no icon is rendered
+    assert escape_markdown(None) == "" and escape_markdown("M/S ALI TRADERS") == "M/S ALI TRADERS"

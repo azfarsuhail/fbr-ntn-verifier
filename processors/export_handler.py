@@ -1,5 +1,6 @@
 """Master Report.xlsx (6 formatted sheets) and Master Report.csv."""
 import io
+import re
 from datetime import datetime
 
 import pandas as pd
@@ -25,6 +26,15 @@ _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 def _defuse(v):
     """Input values and FBR names are untrusted: stop Excel/openpyxl from treating them as formulas."""
     return "'" + v if isinstance(v, str) and v.startswith(_FORMULA_START) else v
+
+
+_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~:$])")
+
+
+def escape_markdown(v) -> str:
+    """For untrusted text shown via Streamlit markdown: no links, images (which would fetch external URLs),
+    HTML, emoji/icon shortcodes or LaTeX can be injected; every special character is shown literally."""
+    return _MD_SPECIAL.sub(r"\\\1", "" if v is None else str(v))
 
 
 def to_dataframe(rows: list[ResultRow]) -> pd.DataFrame:

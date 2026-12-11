@@ -10,6 +10,7 @@ from database import repository as repo
 from database.db import connect
 from database.models import DatasetType, IdType, ProfileStatus, StRegistration, TaxpayerType
 from processors import export_handler, file_handler, taxpayer_profile
+from processors.export_handler import escape_markdown as md
 from processors.identifier_validator import normalize
 from services import dataset_manager, verification_service
 from services.fbr_client import FbrSourceError
@@ -93,7 +94,7 @@ def page_home():
     steps = [
         ("Load FBR's lists", "Done" if loaded else "Needed first", loaded, "lists",
          "Update lists" if loaded else "Load lists", ":material/cloud_download:"),
-        ("Upload your list", f"Last: {st.session_state.get('run_file')}" if run else "Excel or CSV, up to 1,000 rows",
+        ("Upload your list", f"Last: {md(st.session_state.get('run_file'))}" if run else "Excel or CSV, up to 1,000 rows",
          bool(run), "check", "Check a list", ":material/upload_file:"),
         ("Review and download", f"{run.stats['Valid identifiers']} checked" if run else "After your first check",
          False, "results", "See results", ":material/table_view:"),
@@ -142,7 +143,7 @@ def page_check():
     try:
         df = file_handler.read_input(up.name, up.getvalue())
     except file_handler.InputFileError as e:
-        st.error(f"{e}. Fix the file and upload it again.")
+        st.error(f"{md(e)}. Fix the file and upload it again.")
         return
 
     with st.container(border=True):
@@ -198,7 +199,7 @@ def page_check():
                 mode=st.radio("Which numbers", list(verification_service.Mode),
                               help="Skip numbers already checked, or retry only the ones that failed."),
             )
-        confirmed = st.checkbox(f"Check {plural(unique, 'number')} from the column '{column}'")
+        confirmed = st.checkbox(f"Check {plural(unique, 'number')} from the column '{md(column)}'")
         start = st.button("Run check", type="primary", icon=":material/play_arrow:", width="stretch",
                           disabled=not (confirmed and valid))
     if start:
@@ -254,7 +255,7 @@ def page_results():
         go("check", "Check a list", ":material/upload_file:", primary=True)
         return
     df = export_handler.to_dataframe(run.rows)
-    st.caption(f"{st.session_state.get('run_file')}: {len(df)} rows, job #{run.job_id}")
+    st.caption(f"{md(st.session_state.get('run_file'))}: {len(df)} rows, job #{run.job_id}")
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M")
     datasets = [dict(d) for t in LISTS if (d := repo.active_dataset(conn, t))]
@@ -303,15 +304,15 @@ def page_results():
     for _, r in out.iloc[(page - 1) * PAGE_SIZE: page * PAGE_SIZE].iterrows():
         with st.container(border=True):
             name = r["Taxpayer Name"] or r["Business Name"] or "Name not available"
-            st.markdown(f"**{name}**")
+            st.markdown(f"**{md(name)}**")
             ident = r["NTN / CNIC"] or r["Input Value"] or "(empty)"
             kind = r["Identifier Type"] + (f", {r['Taxpayer Type']}" if r["Taxpayer Type"] != "Unknown" else "")
-            st.caption(f"Row {r['Row']}: {ident} ({kind})"
-                       + (f"  \n{r['Business Name']}" if r["Business Name"] and r["Business Name"] != name else ""))
+            st.caption(f"Row {r['Row']}: {md(ident)} ({kind})"
+                       + (f"  \n{md(r['Business Name'])}" if r["Business Name"] and r["Business Name"] != name else ""))
             status_strip(r)
             with st.expander("Details"):
-                st.write(r["Error / Remarks"] or "No remarks")
-                st.caption(f"Source: {r['Data Source'] or 'none'}. Checked {r['Last Verified'] or 'not checked'}")
+                st.markdown(md(r["Error / Remarks"]) or "No remarks")
+                st.caption(f"Source: {md(r['Data Source']) or 'none'}. Checked {r['Last Verified'] or 'not checked'}")
 
 
 # ---------------------------------------------------------------- Manual checks
@@ -377,7 +378,7 @@ def _save_profiles(records: list[dict]):
     try:
         n = taxpayer_profile.save_manual_results(conn, records)
     except ValueError as e:
-        st.error(f"Not saved: {e}")
+        st.error(f"Not saved: {md(e)}")
         return
     st.toast(f"Saved {n} result{'s' if n != 1 else ''}. Run the check again to include it in the report.")
     st.rerun()
@@ -417,7 +418,7 @@ def page_lists():
                     status.update(label=res.message, state="complete")
                 except dataset_manager.DatasetError as e:
                     status.update(label="File not loaded", state="error")
-                    st.error(str(e))
+                    st.error(md(e))
 
     with st.expander("Advanced"):
         st.checkbox("Reload even if FBR's file hasn't changed", key="force_reload")
@@ -439,7 +440,7 @@ def _refresh(t, name, force):
             status.update(label=res.message, state="complete")
         except (FbrSourceError, dataset_manager.DatasetError) as e:
             status.update(label=f"{name} not updated", state="error")
-            st.error(f"{e}\n\nYou can download the file yourself and use **Load a file you downloaded yourself**.")
+            st.error(f"{md(e)}\n\nYou can download the file yourself and use **Load a file you downloaded yourself**.")
 
 
 # ---------------------------------------------------------------- Privacy
