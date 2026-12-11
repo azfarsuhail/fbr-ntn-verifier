@@ -5,12 +5,15 @@ FBR's only public profile service is IRIS > Online Verifications > Taxpayer Prof
 no API for it, so this app never automates it. A person looks each pending taxpayer up on IRIS and records
 what IRIS showed; those results are stored locally and reused in later runs and reports.
 """
+import logging
+
 import config
 from database import repository as repo
 from database.models import ProfileStatus, StRegistration, TaxpayerType
 from pydantic import BaseModel, field_validator
 
 SOURCE = "IRIS Taxpayer Profile Inquiry (manual)"
+log = logging.getLogger(__name__)
 PENDING_REMARK = (f"Awaiting human-assisted IRIS Profile Inquiry (CAPTCHA required): {config.IRIS_VERIFICATIONS_URL}")
 
 
@@ -56,4 +59,5 @@ def save_manual_results(conn, rows: list[dict]) -> int:
         )
         saved += 1
     conn.commit()
+    log.info("Saved %d manual IRIS profile results", saved)
     return saved

@@ -62,18 +62,24 @@ def refresh(conn, dataset_type: DatasetType, client: FbrClient | None = None, pr
     progress(None, f"Checking {src['label']} on FBR...")
     info = client.head(src["url"])
     current = repo.active_dataset(conn, dataset_type)
+    log.info("%s on FBR: Last-Modified %s, %s bytes", src["label"], info.last_modified, info.size)
     if (not force and current and current["source_url"] == src["url"]
             and current["remote_last_modified"] == info.last_modified and current["remote_size"] == info.size):
+        log.info("%s is up to date; nothing downloaded", src["label"])
         return RefreshResult(dataset_type, f"{src['label']} is up to date (published {current['effective_date']}).",
                              current["id"])
 
     effective = pakistan_date(info.last_modified) or date.today().isoformat()
     dest = src["dir"] / f"{src['prefix']}_{effective}.xlsx"
     if not (dest.exists() and info.size and dest.stat().st_size == info.size):  # same publication already on disk
+        log.info("Downloading %s to %s", src["url"], dest.name)
         client.download(src["url"], dest, expected_size=info.size, progress=progress)
+    else:
+        log.info("Using cached %s", dest.name)
     checksum = sha256(dest)
     if current and current["checksum"] == checksum and not force:
         repo.touch_dataset(conn, current["id"], info.last_modified, info.size)
+        log.info("%s unchanged (same SHA-256)", src["label"])
         return RefreshResult(dataset_type, f"{src['label']} unchanged (same checksum).", current["id"])
     return _import(conn, dataset_type, dest, src["url"], effective, checksum, info.last_modified, info.size, progress)
 
@@ -87,6 +93,7 @@ def import_manual(conn, dataset_type: DatasetType, uploaded_name: str, data: byt
         raise DatasetError(f"Unsupported dataset format {suffix}: use the official .xlsx, .csv or .zip file")
     dest = src["dir"] / f"{src['prefix']}_{effective_date}_manual{suffix}"
     dest.write_bytes(data)
+    log.info("Manual import of %s as %s (published %s, %d bytes)", uploaded_name, src["label"], effective_date, len(data))
     checksum = sha256(dest)
     current = repo.active_dataset(conn, dataset_type)
     if current and current["checksum"] == checksum:
@@ -98,6 +105,7 @@ def import_manual(conn, dataset_type: DatasetType, uploaded_name: str, data: byt
 def _import(conn, dataset_type, path, source_url, effective, checksum, last_modified, size, progress) -> RefreshResult:
     src = SOURCES[dataset_type]
     dataset_id = repo.create_dataset(conn, dataset_type, source_url, effective, checksum, path, last_modified, size)
+    log.info("Parsing %s into the local index (dataset #%d)", path.name, dataset_id)
     try:
         count = repo.replace_atl_entries(conn, dataset_id, dataset_type, parse_entries(dataset_type, path, progress))
         if count == 0:

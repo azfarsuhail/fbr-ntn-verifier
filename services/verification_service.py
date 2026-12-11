@@ -67,11 +67,17 @@ def run(conn, df: pd.DataFrame, column: str, filename: str, options: Options,
     unique = {p.normalized: p for p in parsed if p.valid}
 
     job_id = repo.create_job(conn, filename, len(values))
+    log.info("Job %d started: %s, %d rows, %d valid unique, %d invalid; mode=%s, IT=%s ST=%s profile=%s",
+             job_id, filename, len(values), len(unique), sum(not p.valid for p in parsed), options.mode,
+             options.income_tax, options.sales_tax, options.profile)
     prev = repo.latest_verifications(conn, unique)
     todo = [p for ident, p in unique.items() if _needs_work(prev.get(ident), options.mode)]
 
     it_ds = repo.active_dataset(conn, DatasetType.INCOME_TAX_ATL)
     st_ds = repo.active_dataset(conn, DatasetType.SALES_TAX_ATL)
+    for label, enabled, ds in (("Income Tax ATL", options.income_tax, it_ds), ("Sales Tax ATL", options.sales_tax, st_ds)):
+        if enabled and ds is None:
+            log.warning("Job %d: %s is not loaded, so its status will be Unknown for every record", job_id, label)
     keys = [(p.id_type, p.normalized) for p in todo]
     # One indexed lookup per list for the whole batch; no per-taxpayer requests are sent to FBR.
     it_matches = repo.lookup_atl(conn, DatasetType.INCOME_TAX_ATL, keys) if options.income_tax and it_ds else {}
@@ -133,5 +139,6 @@ def run(conn, df: pd.DataFrame, column: str, filename: str, options: Options,
             r.is_duplicate = True
             r.remarks = f"Duplicate of row {first_row[p.normalized]}; " + r.remarks
         rows.append(r)
-    log.info("Job %d: %d rows, %d verified, %d failed", job_id, len(rows), counters["processed"], counters["failed"])
+    log.info("Job %d finished (%s): %d rows, %d verified now, %d reused, %d matched, %d failed", job_id, status,
+             len(rows), counters["processed"], len(unique) - len(todo), counters["matched"], counters["failed"])
     return RunResult(rows, job_id, result_merger.summarize(rows))
