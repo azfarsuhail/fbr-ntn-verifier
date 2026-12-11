@@ -70,25 +70,30 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The app opens at http://127.0.0.1:8501. It listens only on this computer (see `.streamlit/config.toml`). Then:
+The app opens at http://127.0.0.1:8501. It listens only on this computer (see `.streamlit/config.toml`).
+**Home** lists the four steps below and highlights the next one to do. The app works on a phone as well as a
+desktop: on a phone, the page menu is behind the `»` button at the top left.
 
-1. **Datasets**: click **Check & update Income Tax ATL**, then **Check & update Sales Tax ATL**.
+1. **FBR lists**: click **Load list** (later, **Check for update**) for each list.
    * The first Income Tax import takes about 5–8 minutes: a 171 MB download, then about 3 minutes to parse.
    * Later clicks download only when FBR has published a newer file. The app compares Last-Modified and size,
      then the SHA-256 checksum.
-   * If the automatic download fails, download the file yourself from FBR and use **Import a manually
-     downloaded official file** (`.xlsx`, `.csv` or `.zip`).
-2. **Upload & Verify**:
-   1. Drop an `.xlsx`, `.xls` or `.csv` file and check the preview.
-   2. Confirm or change the auto-detected NTN/CNIC column, and review the invalid and duplicate rows.
-   3. Choose which checks to run and which records to process: all, only records missing data, or only failed
-      records.
-   4. Tick the confirmation box and click **Start verification**.
-3. **Results**: filter and search the table, then download **Master Report.xlsx** or **.csv**.
-4. **Manual Profile Verification**: for each pending taxpayer, look them up on IRIS (you solve the CAPTCHA),
-   type in what IRIS shows, and save. Re-run the verification to include those results in the report.
-5. **History & Privacy**: see past verifications, or delete all local history (and, optionally, the cached
-   datasets).
+   * If the automatic download fails, download the file yourself from FBR and use **Load a file you downloaded
+     yourself** (`.xlsx`, `.csv` or `.zip`).
+2. **Check a list**:
+   1. Upload an `.xlsx`, `.xls` or `.csv` file. A blank template is available on the page.
+   2. Confirm or change the detected NTN/CNIC column, and review the rows that can't be read or that repeat a
+      number.
+   3. Under **Options**, choose which checks to run and which numbers to include: all, only those missing data,
+      or only those that failed.
+   4. Tick the confirmation box and click **Run check**.
+3. **Results**: filter and search the results, then download the **Excel report** (or **More → CSV file**).
+   * **Table** colours each status.
+   * **Cards** show one taxpayer per card with three status badges. On phones, Cards is the default view.
+4. **Manual checks**: for each taxpayer waiting for a profile check, open IRIS, copy the number into IRIS (you
+   solve the CAPTCHA), record what IRIS shows, and save. Do this one taxpayer at a time, or edit many rows as a
+   table. Run the check again to include those results in the report.
+5. **Privacy**: see past checks and history, or delete all local data (and, optionally, the downloaded lists).
 
 ## 5. Reports
 
@@ -121,7 +126,7 @@ directly in Excel, it shows 13-digit CNICs in scientific notation. Use the `.xls
 ## 7. Project layout
 
 ```
-app.py                      Streamlit UI (6 pages)
+app.py                      Streamlit UI: 6 pages, top navigation, phone-friendly cards
 config.py                   paths, official URLs, limits (overridable via .env)
 processors/
   identifier_validator.py   normalize/validate NTN & CNIC, log masking
