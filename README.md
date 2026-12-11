@@ -94,6 +94,64 @@ desktop: on a phone, the page menu is behind the `»` button at the top left.
    solve the CAPTCHA), record what IRIS shows, and save. Do this one taxpayer at a time, or edit many rows as a
    table. Run the check again to include those results in the report.
 5. **Privacy**: see past checks and history, or delete all local data (and, optionally, the downloaded lists).
+6. **Logs**: a live view of `data/app.log`. It refreshes every 2 seconds, and you can filter to warnings and
+   errors, search, or download the file. If a page fails, the app shows a short message and writes the full
+   error, with its traceback, to the log.
+
+### Logs
+
+Everything the app does is written to `data/app.log`. The file rotates at 5 MB, and the app keeps 4 files, so
+at most 20 MB. The log records:
+
+* dataset checks, downloads, imports and failures;
+* rejected input files;
+* each verification job's settings and outcome, including warnings when a list isn't loaded;
+* manual IRIS saves;
+* sign-ins, wrong passwords and refused remote access;
+* any unhandled error, with its traceback.
+
+Full NTNs and CNICs are never logged. To get more detail, set `FBR_LOG_LEVEL=DEBUG` in `.env`.
+
+### Remote access with Cloudflare Tunnel
+
+The app keeps listening on `127.0.0.1` only. `cloudflared`, running on the same computer, forwards the tunnel to
+it. Because the app holds taxpayer data, every request that arrives through a tunnel or proxy must sign in with a
+password. **If no password is set, remote access is refused.** Your own browser on the computer never needs the
+password.
+
+1. Set a password of at least 12 characters in `.env`, then restart the app:
+   ```
+   FBR_APP_PASSWORD=choose-a-long-passphrase
+   ```
+2. Start the app (`streamlit run app.py`), then start a tunnel.
+   * **Quick test** (random temporary URL, no Cloudflare account needed):
+     ```powershell
+     cloudflared tunnel --url http://127.0.0.1:8501
+     ```
+   * **Permanent hostname** (named tunnel). In `%USERPROFILE%\.cloudflared\config.yml`:
+     ```yaml
+     tunnel: <tunnel-id>
+     credentials-file: C:\Users\<you>\.cloudflared\<tunnel-id>.json
+     ingress:
+       - hostname: ntn.example.com
+         service: http://127.0.0.1:8501
+       - service: http_status:404
+     ```
+     Then run `cloudflared tunnel run <tunnel-name>`.
+3. **Recommended:** put the hostname behind **Cloudflare Access** (Zero Trust → Access → Applications →
+   Self-hosted) and allow only your team's email addresses. Visitors then sign in to Cloudflare first, and to the
+   app second.
+
+Notes:
+* Ten wrong passwords from one IP address lock that address out for 15 minutes. All sign-in attempts are logged.
+* Remote users can sign out on the **Privacy** page.
+* `cloudflared` must run on the same computer, not in a Docker container that can't reach the host's
+  `127.0.0.1`.
+* Cloudflare's free plan rejects uploads over **100 MB**. Client lists are far smaller, but the 171 MB Income
+  Tax ATL manual import won't go through the tunnel. Use **Check for update** instead, which downloads on the
+  server, or do the manual import from the computer itself.
+* Behind any proxy, the app treats every request as remote. It is local only when the browser opens
+  `127.0.0.1` / `localhost` directly. This also blocks DNS-rebinding tricks.
 
 ## 5. Reports
 
@@ -126,7 +184,7 @@ directly in Excel, it shows 13-digit CNICs in scientific notation. Use the `.xls
 ## 7. Project layout
 
 ```
-app.py                      Streamlit UI: 6 pages, top navigation, phone-friendly cards
+app.py                      Streamlit UI: 7 pages, top navigation, phone-friendly cards, remote sign-in
 config.py                   paths, official URLs, limits (overridable via .env)
 processors/
   identifier_validator.py   normalize/validate NTN & CNIC, log masking
@@ -140,6 +198,8 @@ services/
   fbr_client.py             HEAD + resumable download (FBR's server drops long transfers), retries with back-off
   dataset_manager.py        cache, checksum, parse (xlsx/csv/zip), atomic import
   verification_service.py   the batch pipeline and processing modes
+  access.py                 local-vs-remote detection, password check, lockout
+  app_logging.py            rotating log file, reader for the Logs page
 database/
   db.py                     SQLite schema
   models.py                 enums + pydantic models
@@ -174,7 +234,9 @@ The tests cover:
 * CSV and Excel input, including corrupt and oversized files;
 * the Excel and CSV reports;
 * network failures, HTML returned instead of a file, and resuming an interrupted download;
-* dataset caching, and keeping the previous list when an import fails.
+* dataset caching, and keeping the previous list when an import fails;
+* telling local from remote requests (tunnel, proxy, DNS rebinding), password lockout;
+* log parsing and filtering, and dropping Windows disconnect noise.
 
 All test data is synthetic.
 
@@ -184,10 +246,11 @@ All test data is synthetic.
   undocumented IRIS endpoints.
 * It stores no credentials, because none are needed. It sends one HEAD request and one download per list, with
   polite retries.
-* The UI listens on 127.0.0.1 only. Streamlit usage statistics are off.
+* The UI listens on 127.0.0.1 only. Remote use through a tunnel requires `FBR_APP_PASSWORD`, and Cloudflare
+  Access is recommended on top (see "Remote access with Cloudflare Tunnel"). Streamlit usage statistics are off.
 * Report cells that start with `=`, `+`, `-` or `@` get a leading apostrophe, so Excel cannot run them as formulas.
 * Logs mask identifiers to their last 4 digits.
-* Taxpayer data stays in `data/`, which git ignores. You can delete it from **History & Privacy**.
+* Taxpayer data stays in `data/`, which git ignores. You can delete it from **Privacy**.
 * You are responsible for handling taxpayer data in line with FBR's terms of use and applicable Pakistani law.
 
 ## 10. If FBR changes something
