@@ -1,6 +1,6 @@
 """FBR NTN Batch Verifier: Streamlit UI.  Run:  streamlit run app.py"""
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 import pandas as pd
 import streamlit as st
@@ -16,287 +16,484 @@ from services.fbr_client import FbrSourceError
 
 logging.basicConfig(filename=config.LOG_PATH, level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-st.set_page_config(page_title="FBR NTN Batch Verifier", page_icon="🧾", layout="wide")
+st.set_page_config(page_title="FBR NTN Verifier", page_icon=":material/fact_check:", layout="centered")
 conn = connect()
 
-LABELS = {DatasetType.INCOME_TAX_ATL: "Income Tax ATL", DatasetType.SALES_TAX_ATL: "Sales Tax ATL"}
+LISTS = {DatasetType.INCOME_TAX_ATL: "Income Tax ATL", DatasetType.SALES_TAX_ATL: "Sales Tax ATL"}
+STALE_AFTER_DAYS = 8  # FBR republishes both lists weekly
+BADGE_COLOR = {"Active": "green", "Registered": "green", "Verified": "green",
+               "Not Found": "orange", "Pending": "orange",
+               "Inactive": "red", "Not Registered": "red", "Failed": "red",
+               "Unknown": "gray"}
+CELL_COLOR = {"green": "#DDF1E6", "orange": "#FCEBD2", "red": "#FADDDA", "gray": "#ECEEF0"}
+PAGE_SIZE = 20
 
 
-def dataset_banner():
-    cols = st.columns(2)
-    for col, t in zip(cols, LABELS):
-        d = repo.active_dataset(conn, t)
-        if d:
-            col.success(f"**{LABELS[t]}**: published {d['effective_date']} · {d['record_count']:,} identifiers · "
-                        f"checked {d['downloaded_at']} UTC")
-        else:
-            col.warning(f"**{LABELS[t]}**: not loaded. Open **Datasets** to download it.")
+def is_phone() -> bool:
+    return "Mobi" in (st.context.headers.get("User-Agent") or "")
 
 
-def metrics(stats: dict):
-    keys = ["Total uploaded records", "Valid identifiers", "Invalid identifiers",
-            "Active income taxpayers (IT ATL)", "Not on / inactive in IT ATL", "Sales tax registered",
-            "Active on Sales Tax ATL", "Pending verifications"]
-    for row in (keys[:4], keys[4:]):
-        for col, k in zip(st.columns(4), row):
-            col.metric(k, stats.get(k, 0))
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
 
 
-# ---------------------------------------------------------------- pages
+def nice_date(iso: str | None) -> str:
+    if not iso:
+        return "unknown date"
+    try:
+        return datetime.fromisoformat(iso[:10]).strftime("%d %b %Y").lstrip("0")
+    except ValueError:
+        return iso
 
-def page_dashboard():
-    st.header("Dashboard")
-    dataset_banner()
+
+def local_time(utc_sql: str | None) -> str:
+    """SQLite datetime('now') is UTC; show it in this computer's time zone."""
+    if not utc_sql:
+        return "never"
+    t = datetime.fromisoformat(utc_sql).replace(tzinfo=timezone.utc).astimezone()
+    return f"{nice_date(t.date().isoformat())}, {t:%H:%M}"
+
+
+def list_state(t: DatasetType):
+    """(dataset row or None, badge label, badge colour)."""
+    d = repo.active_dataset(conn, t)
+    if not d:
+        return None, "Not loaded", "red"
+    age = (date.today() - date.fromisoformat(d["effective_date"])).days if d["effective_date"] else 999
+    return (d, "Up to date", "green") if age <= STALE_AFTER_DAYS else (d, "May be out of date", "orange")
+
+
+def status_strip(r: dict) -> None:
+    """The signature element: three colour-coded checks for one taxpayer."""
+    with st.container(horizontal=True, gap="small"):
+        for label, key in (("Income Tax ATL", "Income Tax ATL Status"), ("Sales Tax ATL", "Sales Tax ATL Status"),
+                           ("IRIS profile", "Profile Verification")):
+            st.badge(f"{label}: {r[key]}", color=BADGE_COLOR.get(r[key], "gray"))
+        if r.get("Sales Tax Registration") in ("Registered", "Not Registered"):
+            st.badge(f"Sales tax: {r['Sales Tax Registration']}", color=BADGE_COLOR[r["Sales Tax Registration"]])
+
+
+def go(page_key: str, label: str, icon: str, primary: bool = False, disabled: bool = False):
+    if st.button(label, icon=icon, type="primary" if primary else "secondary", disabled=disabled,
+                 width="stretch" if is_phone() else "content", key=f"go_{page_key}_{label}"):
+        st.switch_page(PAGES[page_key])
+
+
+# ---------------------------------------------------------------- Home
+
+def page_home():
+    st.title("Check taxpayers against FBR")
+    st.write("Upload a list of NTNs or CNICs and see who is on FBR's Active Taxpayer Lists, "
+             "using FBR's own published data.")
+
     run = st.session_state.get("run")
-    if run:
-        st.subheader(f"Last run: {st.session_state.get('run_file', '')}")
-        metrics(run.stats)
-    else:
-        st.info("No batch processed in this session yet. Go to **Upload & Verify**.")
-    jobs = repo.jobs(conn, 20)
-    if jobs:
-        st.subheader("Recent processing jobs")
-        st.dataframe(pd.DataFrame([dict(j) for j in jobs]), width="stretch", hide_index=True)
+    loaded = all(repo.active_dataset(conn, t) for t in LISTS)
+    pending = len(repo.pending_profiles(conn))
+
+    steps = [
+        ("Load FBR's lists", "Done" if loaded else "Needed first", loaded, "lists",
+         "Update lists" if loaded else "Load lists", ":material/cloud_download:"),
+        ("Upload your list", f"Last: {st.session_state.get('run_file')}" if run else "Excel or CSV, up to 1,000 rows",
+         bool(run), "check", "Check a list", ":material/upload_file:"),
+        ("Review and download", f"{run.stats['Valid identifiers']} checked" if run else "After your first check",
+         False, "results", "See results", ":material/table_view:"),
+        ("Confirm profiles on IRIS", f"{pending} waiting" if pending else "Nothing waiting",
+         pending == 0 and bool(run), "manual", "Do manual checks", ":material/how_to_reg:"),
+    ]
+    next_step = 1 if not loaded else 2 if not run else 4 if pending else 3  # only the next step is highlighted
+    for i, (title, detail, done, key, action, icon) in enumerate(steps, 1):
+        with st.container(border=True):
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.markdown(f"**{i}. {title}**")
+                st.badge(detail, color="green" if done else "gray")
+            go(key, action, icon, primary=i == next_step, disabled=key == "results" and not run)
+
+    with st.container(border=True):
+        st.markdown("**FBR lists in use**")
+        for t, name in LISTS.items():
+            d, label, color = list_state(t)
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.markdown(name)
+                st.badge(label, color=color)
+            if d:
+                st.caption(f"Published by FBR on {nice_date(d['effective_date'])}, "
+                           f"{d['record_count']:,} NTNs and CNICs")
 
 
-def page_upload():
-    st.header("Upload & Verify")
-    dataset_banner()
-    up = st.file_uploader("Drop an Excel or CSV file with NTNs / CNICs (max 1,000 rows)", type=["xlsx", "xls", "csv"])
+# ---------------------------------------------------------------- Check a list
+
+TEMPLATE = "NTN or CNIC,Client name\n1234567,Example company\n35202-1234567-1,Example person\n".encode("utf-8-sig")
+
+
+def page_check():
+    st.title("Check a list")
+    if not all(repo.active_dataset(conn, t) for t in LISTS):
+        st.warning("FBR's lists aren't loaded yet, so results would show Unknown.")
+        go("lists", "Load FBR's lists first", ":material/cloud_download:", primary=True)
+
+    with st.container(border=True):
+        st.markdown("**1. Upload**")
+        up = st.file_uploader("Excel or CSV with a column of NTNs or CNICs, up to 1,000 rows",
+                              type=["xlsx", "xls", "csv"])
+        st.download_button("Download a blank template", TEMPLATE, "NTN template.csv", "text/csv",
+                           icon=":material/download:", type="tertiary")
     if not up:
         return
     try:
         df = file_handler.read_input(up.name, up.getvalue())
     except file_handler.InputFileError as e:
-        st.error(str(e))
+        st.error(f"{e}. Fix the file and upload it again.")
         return
 
-    st.subheader("Preview (first 20 rows)")
-    st.dataframe(df.head(20), width="stretch", hide_index=True)
+    with st.container(border=True):
+        st.markdown("**2. Check the column**")
+        ranked = file_handler.rank_identifier_columns(df)
+        column = st.selectbox("Column with NTNs or CNICs", [c for c, _ in ranked],
+                              help="Picked automatically from the values. Change it if it's wrong.")
+        parsed = [normalize(v) for v in df[column]]
+        valid = [p for p in parsed if p.valid]
+        counts = pd.Series([p.normalized for p in valid]).value_counts() if valid else pd.Series(dtype=int)
+        invalid = [(i, p) for i, p in enumerate(parsed, 1) if not p.valid]
+        dups = [(i, p) for i, p in enumerate(parsed, 1) if p.valid and counts[p.normalized] > 1]
+        adjusted = [(i, p) for i, p in enumerate(parsed, 1) if p.valid and p.note]
+        unique = len(counts)
 
-    ranked = file_handler.rank_identifier_columns(df)
-    options = [c for c, _ in ranked]
-    column = st.selectbox("NTN / CNIC column (auto-detected, change if wrong)", options, index=0,
-                          format_func=lambda c: f"{c}  (match score {dict(ranked)[c]:.2f})")
+        with st.container(horizontal=True, gap="small"):
+            st.badge(f"{unique} to check", color="green")
+            kinds = {p.normalized: p.id_type for p in valid}
+            st.badge(f"{sum(k == IdType.NTN for k in kinds.values())} NTN, "
+                     f"{sum(k == IdType.CNIC for k in kinds.values())} CNIC", color="gray")
+            if invalid:
+                st.badge(f"{plural(len(invalid), 'row')} can't be read", color="red")
+            if dups:
+                st.badge(f"{plural(len(dups), 'row')} repeat a number", color="orange")
+            if adjusted:
+                st.badge(f"{plural(len(adjusted), 'value')} tidied up", color="blue")
 
-    parsed = [normalize(v) for v in df[column]]
-    valid = [p for p in parsed if p.valid]
-    invalid = pd.DataFrame([{"Row": i, "Value": p.raw, "Problem": p.note}
-                            for i, p in enumerate(parsed, 1) if not p.valid])
-    counts = pd.Series([p.normalized for p in valid]).value_counts() if valid else pd.Series(dtype=int)
-    dups = pd.DataFrame([{"Row": i, "Value": p.raw, "Normalized": p.normalized}
-                         for i, p in enumerate(parsed, 1) if p.valid and counts[p.normalized] > 1])
+        with st.expander(f"Preview: first {min(20, len(df))} of {plural(len(df), 'row')}",
+                         expanded=not is_phone()):
+            st.dataframe(df.head(20), hide_index=True, width="stretch")
+        if invalid:
+            with st.expander(f"{plural(len(invalid), 'value')} can't be read. These rows are reported, not checked"):
+                st.dataframe(pd.DataFrame([{"Row": i, "Value": p.raw, "Problem": p.note} for i, p in invalid]),
+                             hide_index=True, width="stretch")
+        if dups:
+            with st.expander(f"{plural(len(dups), 'row')} repeat a number. Each number is checked once"):
+                st.dataframe(pd.DataFrame([{"Row": i, "Value": p.raw, "Checked as": p.normalized} for i, p in dups]),
+                             hide_index=True, width="stretch")
+        if adjusted:
+            with st.expander(f"{plural(len(adjusted), 'value')} tidied up"):
+                st.dataframe(pd.DataFrame([{"Row": i, "Value": p.raw, "Checked as": p.normalized, "Why": p.note}
+                                           for i, p in adjusted]), hide_index=True, width="stretch")
 
-    c = st.columns(5)
-    c[0].metric("Records", len(parsed))
-    c[1].metric("Valid", len(valid))
-    c[2].metric("Invalid", len(invalid))
-    c[3].metric("CNIC / NTN", f"{sum(p.id_type == IdType.CNIC for p in valid)} / "
-                              f"{sum(p.id_type == IdType.NTN for p in valid)}")
-    c[4].metric("Duplicate rows", len(dups))
-    notes = [(i, p) for i, p in enumerate(parsed, 1) if p.valid and p.note]
-    if notes:
-        with st.expander(f"{len(notes)} identifiers were adjusted during normalization"):
-            st.dataframe(pd.DataFrame([{"Row": i, "Value": p.raw, "Normalized": p.normalized, "Note": p.note}
-                                       for i, p in notes]), hide_index=True, width="stretch")
-    if len(invalid):
-        with st.expander(f"{len(invalid)} invalid identifiers", expanded=True):
-            st.dataframe(invalid, hide_index=True, width="stretch")
-    if len(dups):
-        with st.expander(f"{len(dups)} rows share an identifier with another row"):
-            st.dataframe(dups, hide_index=True, width="stretch")
+    with st.container(border=True):
+        st.markdown("**3. Run the check**")
+        with st.expander("Options"):
+            opts = verification_service.Options(
+                income_tax=st.toggle("Check Income Tax ATL", True),
+                sales_tax=st.toggle("Check Sales Tax ATL", True),
+                profile=st.toggle("Queue IRIS profile checks", True,
+                                  help="IRIS needs a CAPTCHA for each lookup, so these are done by you "
+                                       "on the Manual checks page."),
+                mode=st.radio("Which numbers", list(verification_service.Mode),
+                              help="Skip numbers already checked, or retry only the ones that failed."),
+            )
+        confirmed = st.checkbox(f"Check {plural(unique, 'number')} from the column '{column}'")
+        start = st.button("Run check", type="primary", icon=":material/play_arrow:", width="stretch",
+                          disabled=not (confirmed and valid))
+    if start:
+        bar = st.progress(0.0, "Starting")
+        live = st.empty()
 
-    st.subheader("Verification settings")
-    a, b, c3 = st.columns(3)
-    opts = verification_service.Options(
-        income_tax=a.toggle("Income Tax ATL verification", True),
-        sales_tax=b.toggle("Sales Tax ATL verification", True),
-        profile=c3.toggle("Taxpayer Profile Inquiry (human-assisted)", True,
-                          help="IRIS requires a CAPTCHA per lookup. Records are queued for manual verification."),
-        mode=st.radio("Records to process", list(verification_service.Mode), horizontal=True),
-    )
-    confirmed = st.checkbox(f"I confirm: process {len(valid)} valid identifiers from column '{column}'")
-    if not st.button("Start verification", type="primary", disabled=not confirmed or not valid):
-        return
+        def progress(n, total, c):
+            bar.progress(n / total, f"Checked {n} of {total}")
+            live.caption(f"{c['matched']} on a list, {c['unmatched']} not on any list, "
+                         f"{c['failed']} errors, {c['pending']} waiting for IRIS")
 
-    bar = st.progress(0.0, "Starting...")
-    box = st.empty()
+        run = verification_service.run(conn, df, column, up.name, opts, progress)
+        bar.empty()
+        live.empty()
+        st.session_state["run"], st.session_state["run_file"] = run, up.name
+        st.session_state.pop("results_page", None)
 
-    def progress(n, total, counters):
-        bar.progress(n / total, f"Processed {n} of {total}")
-        with box.container():
-            cc = st.columns(5)
-            cc[0].metric("Processed", counters["processed"])
-            cc[1].metric("Matched in an ATL", counters["matched"])
-            cc[2].metric("Unmatched", counters["unmatched"])
-            cc[3].metric("Failed", counters["failed"])
-            cc[4].metric("Pending manual verification", counters["pending"])
+    # Rendered from session state so the button still exists on the rerun its own click triggers.
+    run = st.session_state.get("run")
+    if run and st.session_state.get("run_file") == up.name:
+        s = run.stats
+        st.success(f"Checked {s['Unique valid identifiers']} numbers: {s['Active income taxpayers (IT ATL)']} "
+                   f"active on the Income Tax ATL, {s['Active on Sales Tax ATL']} on the Sales Tax ATL.")
+        go("results", "See results", ":material/table_view:", primary=True)
 
-    run = verification_service.run(conn, df, column, up.name, opts, progress)
-    bar.progress(1.0, "Done")
-    st.session_state["run"], st.session_state["run_file"] = run, up.name
-    st.success(f"Job #{run.job_id} complete. See **Results** to filter and export.")
-    metrics(run.stats)
 
+# ---------------------------------------------------------------- Results
 
 FILTERS = {
     "All": lambda d: d,
-    "Active income taxpayers": lambda d: d[d["Income Tax ATL Status"] == "Active"],
-    "Inactive / not on Income Tax ATL": lambda d: d[d["Income Tax ATL Status"].isin(["Inactive", "Not Found"])],
-    "Active sales tax ATL": lambda d: d[d["Sales Tax ATL Status"] == "Active"],
+    "Income tax active": lambda d: d[d["Income Tax ATL Status"] == "Active"],
+    "Not on income tax ATL": lambda d: d[d["Income Tax ATL Status"].isin(["Inactive", "Not Found"])],
+    "Sales tax active": lambda d: d[d["Sales Tax ATL Status"] == "Active"],
     "Sales tax registered": lambda d: d[d["Sales Tax Registration"] == "Registered"],
-    "Unverified (pending / unknown)": lambda d: d[(d["Profile Verification"] == "Pending")
-                                                 | (d["Income Tax ATL Status"] == "Unknown")
-                                                 | (d["Sales Tax ATL Status"] == "Unknown")],
-    "Failed": lambda d: d[(d["Profile Verification"] == "Failed") | (d["Error / Remarks"].str.contains(
-        "error|Invalid|No .* dataset", case=False, regex=True))],
+    "Unverified": lambda d: d[(d["Profile Verification"] == "Pending") | (d["Income Tax ATL Status"] == "Unknown")
+                              | (d["Sales Tax ATL Status"] == "Unknown")],
+    "Failed": lambda d: d[(d["Profile Verification"] == "Failed")
+                          | d["Error / Remarks"].str.contains("error|Invalid|No .* dataset", case=False, regex=True)],
 }
+STATUS_COLUMNS = ["Income Tax ATL Status", "Sales Tax Registration", "Sales Tax ATL Status", "Profile Verification"]
+# What people look for first comes first, so it is visible without scrolling sideways on a phone.
+TABLE_ORDER = ["NTN / CNIC", "Taxpayer Name", "Income Tax ATL Status", "Sales Tax ATL Status", "Profile Verification",
+               "Sales Tax Registration", "Taxpayer Type", "Business Name", "Row", "Input Value", "Identifier Type",
+               "Data Source", "Last Verified", "Error / Remarks"]
 
 
 def page_results():
-    st.header("Results")
+    st.set_page_config(layout="wide")  # the only page that needs the width: the results table
+    st.title("Results")
     run = st.session_state.get("run")
     if not run:
-        st.info("Process a file first (Upload & Verify).")
+        st.info("Nothing checked yet in this session.")
+        go("check", "Check a list", ":material/upload_file:", primary=True)
         return
     df = export_handler.to_dataframe(run.rows)
-    a, b = st.columns([1, 2])
-    flt = a.selectbox("Filter", list(FILTERS))
-    q = b.text_input("Search (any column)")
-    view = FILTERS[flt](df)
-    if q:
-        view = view[view.apply(lambda r: r.astype(str).str.contains(q, case=False, regex=False).any(), axis=1)]
-    st.caption(f"{len(view)} of {len(df)} rows")
-    st.dataframe(view, width="stretch", hide_index=True)
+    st.caption(f"{st.session_state.get('run_file')}: {len(df)} rows, job #{run.job_id}")
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M")
-    datasets = [dict(d) for t in LABELS if (d := repo.active_dataset(conn, t))]
+    datasets = [dict(d) for t in LISTS if (d := repo.active_dataset(conn, t))]
     xlsx = export_handler.build_excel(run.rows, run.stats, datasets)
     csv = export_handler.build_csv(run.rows)
-    c1, c2, c3 = st.columns(3)
-    c1.download_button("Download Master Report.xlsx", xlsx, f"Master Report {stamp}.xlsx",
-                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary")
-    c2.download_button("Download Master Report.csv", csv, f"Master Report {stamp}.csv", "text/csv")
-    if c3.button("Also save both to the exports folder"):
-        (config.EXPORT_DIR / f"Master Report {stamp}.xlsx").write_bytes(xlsx)
-        (config.EXPORT_DIR / f"Master Report {stamp}.csv").write_bytes(csv)
-        st.success(f"Saved to {config.EXPORT_DIR}")
+    with st.container(horizontal=True, gap="small"):
+        st.download_button("Excel report", xlsx, f"Master Report {stamp}.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                           type="primary", icon=":material/download:")
+        with st.popover("More", icon=":material/more_horiz:"):
+            st.download_button("CSV file", csv, f"Master Report {stamp}.csv", "text/csv",
+                               icon=":material/download:", width="stretch")
+            if st.button("Save copies to the exports folder", icon=":material/save:", width="stretch"):
+                (config.EXPORT_DIR / f"Master Report {stamp}.xlsx").write_bytes(xlsx)
+                (config.EXPORT_DIR / f"Master Report {stamp}.csv").write_bytes(csv)
+                st.toast(f"Saved to {config.EXPORT_DIR}")
 
+    counts = {k: len(f(df)) for k, f in FILTERS.items()}
+    label = lambda k: f"{k} ({counts[k]})"  # noqa: E731
+    if is_phone():  # seven chips wrap to four rows on a phone; a dropdown takes one
+        flt = st.selectbox("Show", list(FILTERS), format_func=label, key="flt_phone")
+    else:
+        flt = st.segmented_control("Show", list(FILTERS), default="All", required=True, format_func=label, key="flt")
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        q = st.text_input("Search", placeholder="NTN, CNIC or name", width=360)
+        view = st.segmented_control("View", ["Cards", "Table"], default="Cards" if is_phone() else "Table",
+                                    required=True, key="view")
+    out = FILTERS[flt](df)
+    if q:
+        out = out[out.apply(lambda r: r.astype(str).str.contains(q, case=False, regex=False).any(), axis=1)]
+    if out.empty:
+        st.info("No rows match. Try another filter or clear the search.")
+        return
+
+    if view == "Table":
+        styled = out.style.map(lambda v: f"background-color: {CELL_COLOR[BADGE_COLOR.get(v, 'gray')]}",
+                               subset=STATUS_COLUMNS)
+        st.dataframe(styled, hide_index=True, width="stretch", height=min(38 + 35 * len(out), 640),
+                     column_order=TABLE_ORDER,
+                     column_config={"NTN / CNIC": st.column_config.TextColumn(pinned=True),
+                                    "Error / Remarks": st.column_config.TextColumn(width="large")})
+        return
+
+    pages = (len(out) - 1) // PAGE_SIZE + 1
+    page = st.number_input(f"Page (of {pages})", 1, pages, key="results_page") if pages > 1 else 1
+    for _, r in out.iloc[(page - 1) * PAGE_SIZE: page * PAGE_SIZE].iterrows():
+        with st.container(border=True):
+            name = r["Taxpayer Name"] or r["Business Name"] or "Name not available"
+            st.markdown(f"**{name}**")
+            ident = r["NTN / CNIC"] or r["Input Value"] or "(empty)"
+            kind = r["Identifier Type"] + (f", {r['Taxpayer Type']}" if r["Taxpayer Type"] != "Unknown" else "")
+            st.caption(f"Row {r['Row']}: {ident} ({kind})"
+                       + (f"  \n{r['Business Name']}" if r["Business Name"] and r["Business Name"] != name else ""))
+            status_strip(r)
+            with st.expander("Details"):
+                st.write(r["Error / Remarks"] or "No remarks")
+                st.caption(f"Source: {r['Data Source'] or 'none'}. Checked {r['Last Verified'] or 'not checked'}")
+
+
+# ---------------------------------------------------------------- Manual checks
 
 def page_manual():
-    st.header("Manual Profile Verification (IRIS)")
-    st.markdown(
-        f"FBR's **Taxpayer Profile Inquiry** requires a CAPTCHA for every lookup and has no published API, so it is "
-        f"done by a person: open [IRIS > Online Verifications]({config.IRIS_VERIFICATIONS_URL}) → *Taxpayer Profile "
-        f"Inquiry*, look up the NTN/CNIC, then record here exactly what IRIS shows. Set **Verified** when the "
-        f"profile was found, **Failed** when IRIS reports no record. Rows left **Pending** are not saved.")
-    rows = repo.pending_profiles(conn)
+    st.title("Manual checks")
+    st.write("FBR's taxpayer profile lookup needs a CAPTCHA for every search, so it can't be automated. "
+             "Look each taxpayer up on IRIS, then record what it shows.")
+    st.link_button("Open IRIS verifications", config.IRIS_VERIFICATIONS_URL, icon=":material/open_in_new:")
+    st.caption("On IRIS choose Taxpayer Profile Inquiry, select NTN or CNIC, enter the number and the CAPTCHA.")
+
+    rows = [dict(r) for r in repo.pending_profiles(conn)]
     if not rows:
-        st.success("No taxpayers awaiting profile verification.")
+        st.success("No taxpayers are waiting for a manual check.")
         return
-    df = pd.DataFrame([dict(r) for r in rows])
-    edited = st.data_editor(
-        df, hide_index=True, width="stretch", key="manual",
-        disabled=["identifier", "identifier_type"],
-        column_config={
-            "identifier": st.column_config.TextColumn("NTN / CNIC"),
-            "identifier_type": st.column_config.TextColumn("Type"),
-            "taxpayer_type": st.column_config.SelectboxColumn("Taxpayer Type", options=list(TaxpayerType),
-                                                              required=True),
-            "taxpayer_name": st.column_config.TextColumn("Taxpayer Name (as on IRIS)"),
-            "business_name": st.column_config.TextColumn("Business Name (as on IRIS)"),
-            "sales_tax_registered": st.column_config.SelectboxColumn("Sales Tax Registration",
-                                                                     options=list(StRegistration), required=True),
-            "profile_status": st.column_config.SelectboxColumn("Profile Status", options=list(ProfileStatus),
-                                                               required=True),
-            "profile_remarks": st.column_config.TextColumn("Remarks"),
-        })
-    decided = edited[edited["profile_status"] != ProfileStatus.PENDING]
-    if st.button(f"Save {len(decided)} verified/failed profiles", type="primary", disabled=decided.empty):
-        try:
-            n = taxpayer_profile.save_manual_results(conn, decided.to_dict("records"))
-            st.success(f"Saved {n} profiles. Re-run verification (any mode) to refresh the report.")
-            st.rerun()
-        except ValueError as e:
-            st.error(str(e))
+    one, bulk = st.tabs([f"One at a time ({len(rows)} waiting)", "Edit as a table"])
+
+    with one:
+        pick = st.selectbox("Taxpayer", range(len(rows)),
+                            format_func=lambda i: f"{rows[i]['identifier']}  {rows[i]['taxpayer_name'] or ''}".strip())
+        r = rows[pick]
+        st.caption("Copy this number into IRIS")
+        st.code(r["identifier"], language=None)  # has a copy button, for pasting into IRIS
+        with st.form(f"profile_{r['identifier']}", border=True):
+            found = st.radio("What did IRIS show?", ["Profile found", "No record found"], horizontal=True)
+            name = st.text_input("Taxpayer name", r["taxpayer_name"])
+            business = st.text_input("Business name", r["business_name"])
+            tp_type = st.selectbox("Taxpayer type", list(TaxpayerType),
+                                   index=list(TaxpayerType).index(r["taxpayer_type"]))
+            st_reg = st.selectbox("Sales tax registration", list(StRegistration),
+                                  index=list(StRegistration).index(r["sales_tax_registered"]))
+            remarks = st.text_input("Note (optional)", r["profile_remarks"])
+            if st.form_submit_button("Save result", type="primary", width="stretch"):
+                _save_profiles([dict(identifier=r["identifier"],
+                                     profile_status="Verified" if found == "Profile found" else "Failed",
+                                     taxpayer_type=tp_type, taxpayer_name=name, business_name=business,
+                                     sales_tax_registered=st_reg, profile_remarks=remarks)])
+
+    with bulk:
+        st.caption("Set Profile status to Verified or Failed for each row you checked, then save.")
+        edited = st.data_editor(
+            pd.DataFrame(rows), hide_index=True, width="stretch", key="manual",
+            disabled=["identifier", "identifier_type"],
+            column_config={
+                "identifier": st.column_config.TextColumn("NTN / CNIC", pinned=True),
+                "identifier_type": st.column_config.TextColumn("Type"),
+                "taxpayer_type": st.column_config.SelectboxColumn("Taxpayer type", options=list(TaxpayerType),
+                                                                  required=True),
+                "taxpayer_name": st.column_config.TextColumn("Taxpayer name (as on IRIS)"),
+                "business_name": st.column_config.TextColumn("Business name (as on IRIS)"),
+                "sales_tax_registered": st.column_config.SelectboxColumn(
+                    "Sales tax registration", options=list(StRegistration), required=True),
+                "profile_status": st.column_config.SelectboxColumn("Profile status", options=list(ProfileStatus),
+                                                                   required=True),
+                "profile_remarks": st.column_config.TextColumn("Note"),
+            })
+        decided = edited[edited["profile_status"] != ProfileStatus.PENDING]
+        if st.button(f"Save {len(decided)} results", type="primary", disabled=decided.empty):
+            _save_profiles(decided.to_dict("records"))
 
 
-def page_datasets():
-    st.header("Official FBR Datasets")
-    st.markdown(
-        f"Lists come from FBR's public [Download ATL page]({config.ATL_DOWNLOAD_PAGE}): "
-        f"`{config.ATL_INCOME_URL}` and `{config.ATL_SALES_URL}`. FBR updates them weekly. A download happens only "
-        f"when FBR's file is newer than the cached copy. The Income Tax list is ~170 MB / 8M+ rows: first import "
-        f"takes several minutes.")
-    dataset_banner()
-    force = st.checkbox("Force re-download and re-import even if unchanged")
-    for t, label in LABELS.items():
-        if st.button(f"Check & update {label}", key=f"dl_{t}"):
-            with st.status(f"Updating {label}...", expanded=True) as status:
+def _save_profiles(records: list[dict]):
+    try:
+        n = taxpayer_profile.save_manual_results(conn, records)
+    except ValueError as e:
+        st.error(f"Not saved: {e}")
+        return
+    st.toast(f"Saved {n} result{'s' if n != 1 else ''}. Run the check again to include it in the report.")
+    st.rerun()
+
+
+# ---------------------------------------------------------------- FBR lists
+
+def page_lists():
+    st.title("FBR lists")
+    st.write("FBR publishes both Active Taxpayer Lists every week. The app downloads a list only when FBR "
+             "has a newer one. The Income Tax list is large: the first load takes 5 to 8 minutes.")
+    for t, name in LISTS.items():
+        d, label, color = list_state(t)
+        with st.container(border=True):
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.markdown(f"**{name}**")
+                st.badge(label, color=color)
+            if d:
+                st.caption(f"Published {nice_date(d['effective_date'])}, {d['record_count']:,} NTNs and CNICs. "
+                           f"Last checked {local_time(d['downloaded_at'])}.")
+            if st.button("Check for update" if d else "Load list", key=f"dl_{t}", icon=":material/sync:",
+                         type="secondary" if d else "primary"):
+                _refresh(t, name, force=st.session_state.get("force_reload", False))
+
+    with st.expander("Load a file you downloaded yourself"):
+        st.caption(f"If the automatic download fails, download the file from FBR's "
+                   f"[ATL page]({config.ATL_DOWNLOAD_PAGE}) or IRIS and add it here.")
+        t = st.selectbox("Which list", list(LISTS), format_func=LISTS.get)
+        eff = st.date_input("Date FBR published it", date.today())
+        f = st.file_uploader("Official file (.xlsx, .csv or .zip)", type=["xlsx", "csv", "zip"], key="ds_upload")
+        if f and st.button("Load this file", type="primary"):
+            with st.status(f"Loading {f.name}", expanded=True) as status:
                 bar = st.progress(0.0)
-
-                def progress(frac, msg):
-                    bar.progress(frac if frac is not None else 0.0, msg)
-
                 try:
-                    res = dataset_manager.refresh(conn, t, progress=progress, force=force)
+                    res = dataset_manager.import_manual(conn, t, f.name, f.getvalue(), eff.isoformat(),
+                                                        lambda frac, msg: bar.progress(frac or 0.0, msg))
                     status.update(label=res.message, state="complete")
-                except (FbrSourceError, dataset_manager.DatasetError) as e:
-                    status.update(label=f"{label} failed", state="error")
-                    st.error(f"{e}\n\nYou can download the file manually from {config.ATL_DOWNLOAD_PAGE} "
-                             f"(or IRIS > Active Taxpayer Lists - Downloads) and import it below.")
+                except dataset_manager.DatasetError as e:
+                    status.update(label="File not loaded", state="error")
+                    st.error(str(e))
 
-    st.subheader("Import a manually downloaded official file")
-    a, b, c = st.columns(3)
-    t = a.selectbox("List", list(LABELS), format_func=LABELS.get)
-    eff = b.date_input("Published / effective date (as shown by FBR)", date.today())
-    f = c.file_uploader("Official .xlsx / .csv / .zip", type=["xlsx", "csv", "zip"], key="ds_upload")
-    if f and st.button("Import file", type="primary"):
-        with st.status(f"Importing {f.name}...", expanded=True) as status:
-            bar = st.progress(0.0)
-            try:
-                res = dataset_manager.import_manual(conn, t, f.name, f.getvalue(), eff.isoformat(),
-                                                    lambda frac, msg: bar.progress(frac or 0.0, msg))
-                status.update(label=res.message, state="complete")
-            except dataset_manager.DatasetError as e:
-                status.update(label="Import failed", state="error")
-                st.error(str(e))
-
-    st.subheader("Dataset history")
-    ds = repo.list_datasets(conn)
-    if ds:
-        st.dataframe(pd.DataFrame([dict(d) for d in ds]), width="stretch", hide_index=True)
+    with st.expander("Advanced"):
+        st.checkbox("Reload even if FBR's file hasn't changed", key="force_reload")
+        st.caption(f"Income Tax ATL: {config.ATL_INCOME_URL}  \nSales Tax ATL: {config.ATL_SALES_URL}")
+        ds = repo.list_datasets(conn)
+        if ds:
+            st.dataframe(pd.DataFrame([{"List": LISTS.get(r["dataset_type"], r["dataset_type"]),
+                                        "Published": r["effective_date"], "Loaded": r["downloaded_at"],
+                                        "Numbers": r["record_count"], "Status": r["status"],
+                                        "Source": r["source_url"], "SHA-256": r["checksum"]} for r in ds]),
+                         hide_index=True, width="stretch")
 
 
-def page_history():
-    st.header("Verification History & Privacy")
+def _refresh(t, name, force):
+    with st.status(f"Updating {name}", expanded=True) as status:
+        bar = st.progress(0.0)
+        try:
+            res = dataset_manager.refresh(conn, t, progress=lambda f, m: bar.progress(f or 0.0, m), force=force)
+            status.update(label=res.message, state="complete")
+        except (FbrSourceError, dataset_manager.DatasetError) as e:
+            status.update(label=f"{name} not updated", state="error")
+            st.error(f"{e}\n\nYou can download the file yourself and use **Load a file you downloaded yourself**.")
+
+
+# ---------------------------------------------------------------- Privacy
+
+def page_privacy():
+    st.title("History and privacy")
+    st.write(f"Everything stays on this computer, in `{config.DB_PATH}`. The app only goes online to download "
+             f"FBR's public lists. Logs never contain full NTNs or CNICs.")
+    jobs = repo.jobs(conn, 20)
     h = repo.history(conn)
-    st.caption(f"Latest {len(h)} verification records (all data is stored only on this computer: {config.DB_PATH})")
-    if h:
-        st.dataframe(pd.DataFrame([dict(r) for r in h]), width="stretch", hide_index=True)
-    st.subheader("Delete local data")
-    include = st.checkbox("Also delete downloaded FBR datasets")
-    if st.button("Delete verification history", type="primary"):
-        st.session_state["confirm_delete"] = True
-    if st.session_state.get("confirm_delete"):
-        st.warning("This permanently deletes all taxpayers, verification history and jobs" +
-                   (" and the downloaded datasets." if include else "."))
-        if st.button("Yes, delete permanently"):
-            repo.delete_history(conn, include)
-            if include:
-                for folder in (config.ATL_INCOME_DIR, config.ATL_SALES_DIR):
-                    for p in folder.iterdir():
-                        p.unlink(missing_ok=True)
-            st.session_state.pop("run", None)
-            st.session_state["confirm_delete"] = False
-            st.success("Local verification data deleted.")
+    with st.expander(f"Past checks ({len(jobs)})"):
+        if jobs:
+            st.dataframe(pd.DataFrame([{"Job": j["id"], "File": j["filename"], "Rows": j["total_records"],
+                                        "Checked": j["processed_records"], "Errors": j["failed_records"],
+                                        "Started": j["started_at"], "Status": j["status"]} for j in jobs]),
+                         hide_index=True, width="stretch")
+        else:
+            st.caption("No checks yet.")
+    with st.expander(f"Verification history (latest {len(h)})"):
+        if h:
+            st.dataframe(pd.DataFrame([dict(r) for r in h]), hide_index=True, width="stretch")
+        else:
+            st.caption("No history yet.")
+
+    with st.container(border=True):
+        st.markdown("**Delete local data**")
+        include = st.checkbox("Also delete the downloaded FBR lists")
+        if st.button("Delete history", icon=":material/delete:"):
+            st.session_state["confirm_delete"] = True
+        if st.session_state.get("confirm_delete"):
+            st.warning("This permanently deletes every saved taxpayer, check and IRIS result"
+                       + (", and the downloaded lists." if include else "."))
+            with st.container(horizontal=True):
+                if st.button("Delete permanently", type="primary"):
+                    repo.delete_history(conn, include)
+                    if include:
+                        for folder in (config.ATL_INCOME_DIR, config.ATL_SALES_DIR):
+                            for p in folder.iterdir():
+                                if not p.name.startswith("."):
+                                    p.unlink(missing_ok=True)
+                    st.session_state.pop("run", None)
+                    st.session_state["confirm_delete"] = False
+                    st.success("Local data deleted.")
+                if st.button("Cancel"):
+                    st.session_state["confirm_delete"] = False
+                    st.rerun()
 
 
-PAGES = {"Dashboard": page_dashboard, "Upload & Verify": page_upload, "Results": page_results,
-         "Manual Profile Verification": page_manual, "Datasets": page_datasets, "History & Privacy": page_history}
-
-st.sidebar.title("🧾 FBR NTN Verifier")
-choice = st.sidebar.radio("Navigate", list(PAGES))
-st.sidebar.caption("Official FBR sources only · runs locally · no data leaves this computer except "
-                   "the public ATL downloads.")
-PAGES[choice]()
+PAGES = {
+    "home": st.Page(page_home, title="Home", icon=":material/home:", default=True),
+    "check": st.Page(page_check, title="Check a list", icon=":material/upload_file:", url_path="check"),
+    "results": st.Page(page_results, title="Results", icon=":material/table_view:", url_path="results"),
+    "manual": st.Page(page_manual, title="Manual checks", icon=":material/how_to_reg:", url_path="manual"),
+    "lists": st.Page(page_lists, title="FBR lists", icon=":material/database:", url_path="lists"),
+    "privacy": st.Page(page_privacy, title="Privacy", icon=":material/lock:", url_path="privacy"),
+}
+st.navigation(list(PAGES.values()), position="top").run()
