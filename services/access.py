@@ -38,15 +38,21 @@ def client_id(headers) -> str:
     return _get(headers, "Cf-Connecting-Ip") or _get(headers, "X-Forwarded-For").split(",")[0].strip() or "unknown"
 
 
-def throttle_key(peer_ip: str | None, headers) -> str:
+def throttle_key(peer_ip: str | None, headers, trust_xff: bool = False) -> str:
     """A rate-limit key the caller cannot forge. The socket peer is authoritative. A forwarded client IP is
-    trusted only from a loopback peer that also carries Cloudflare's own Cf-Ray header: Cloudflare overwrites
-    Cf-Connecting-Ip with the real client IP, so it cannot be spoofed through it. A raw X-Forwarded-For (which
-    an untrusted upstream may pass through unchanged) is never trusted here."""
-    if peer_ip in LOOPBACK_PEERS and _get(headers, "Cf-Ray"):
-        cf = _get(headers, "Cf-Connecting-Ip").strip()
-        if cf:
-            return cf
+    trusted only from a loopback peer and only when: Cloudflare's own Cf-Ray header is present (Cloudflare
+    overwrites Cf-Connecting-Ip with the real client IP, so it can't be spoofed through it); or the operator
+    has set FBR_TRUSTED_PROXY (trust_xff) to opt into their own reverse proxy's X-Forwarded-For. Otherwise a
+    forwarded header is never trusted, so an untrusted upstream cannot forge the key."""
+    if peer_ip in LOOPBACK_PEERS:
+        if _get(headers, "Cf-Ray"):
+            cf = _get(headers, "Cf-Connecting-Ip").strip()
+            if cf:
+                return cf
+        if trust_xff:
+            xff = _get(headers, "X-Forwarded-For").split(",")[0].strip()
+            if xff:
+                return xff
     return peer_ip or "local"
 
 
@@ -77,17 +83,18 @@ class Throttle:
             return len(self._global) >= self.global_max
 
     def locked(self, client: str) -> bool:
-        """Per-client only. The key is the socket peer, so this locks the guessing device, not the operator."""
+        """Advisory signal: has this key exceeded its recent-failure budget? Used only to choose the response
+        to a WRONG guess (429 vs 401). It never blocks a correct password, so a shared/collapsed key (e.g. all
+        clients behind one proxy) can't be used to lock a legitimate user out."""
         with self._lock:
             recent = self._recent(self._failures.get(client, []))
             self._failures[client] = recent
             return len(recent) >= self.max_failures
 
     def check(self, client: str, given: str, expected: str) -> bool:
-        """A correct password is always accepted (unless this specific client is locked). Wrong guesses are
-        counted per-client and globally; the global counter never blocks a correct password."""
-        if self.locked(client):
-            return False
+        """Always verifies. A correct password is accepted and clears this key's failures; a wrong guess is
+        counted per-client and globally. Neither the per-client nor the global counter can reject a correct
+        password, so the throttle can never deny valid credentials (no DoS)."""
         ok = hmac.compare_digest(given.encode(), expected.encode())
         with self._lock:
             if ok:

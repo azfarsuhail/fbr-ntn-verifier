@@ -25,6 +25,10 @@ LOG_LEVEL = os.getenv("FBR_LOG_LEVEL", "INFO").upper()
 # Required before the app can be used through Cloudflare Tunnel or any other proxy (12+ characters).
 APP_PASSWORD = os.getenv("FBR_APP_PASSWORD", "")
 
+# Set to 1/true only when the app sits behind YOUR OWN reverse proxy that sets X-Forwarded-For. It lets the
+# login rate-limiter key on that header. Leave off otherwise, so a forwarded header is never trusted.
+TRUSTED_PROXY = os.getenv("FBR_TRUSTED_PROXY", "").strip().lower() in ("1", "true", "yes")
+
 # Official FBR sources (verified 2026-12-11).
 # fbr.gov.pk "Download Active Taxpayer List (ATL)" page links these as Downloads/?id=3901 (IT) and id=77772 (ST),
 # which 301-redirect to the files below. No login or CAPTCHA is required on these public links.

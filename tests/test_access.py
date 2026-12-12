@@ -34,15 +34,18 @@ def test_password_rules():
     assert password_usable("correct horse battery")
 
 
-def test_throttle_locks_out_after_failures():
+def test_throttle_flags_locked_but_never_blocks_a_correct_password():
     t = Throttle(max_failures=3, lockout=60)
     assert not t.check("ip", "wrong", "secret-password!")
     assert not t.check("ip", "wrong", "secret-password!")
     assert t.check("ip", "secret-password!", "secret-password!")  # success resets the count
+    assert not t.locked("ip")
     for _ in range(3):
         t.check("ip", "wrong", "secret-password!")
-    assert t.locked("ip")
-    assert not t.check("ip", "secret-password!", "secret-password!")  # even the right password while locked
+    assert t.locked("ip")                                          # advisory signal set
+    # the correct password is STILL accepted while locked (no DoS; locked only flags wrong guesses)
+    assert t.check("ip", "secret-password!", "secret-password!")
+    assert not t.locked("ip")                                      # accepting cleared the failures
     assert not t.locked("other-ip")
 
 
@@ -57,6 +60,9 @@ def test_throttle_key_only_trusts_cloudflare_header():
     assert throttle_key("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}) == "127.0.0.1"
     assert throttle_key("127.0.0.1", {"Cf-Connecting-Ip": "203.0.113.7"}) == "127.0.0.1"
     assert throttle_key(None, {}) == "local"
+    # X-Forwarded-For is trusted from a loopback peer only when the operator opts in (FBR_TRUSTED_PROXY)
+    assert throttle_key("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}, trust_xff=True) == "203.0.113.7"
+    assert throttle_key("192.168.1.9", {"X-Forwarded-For": "1.1.1.1"}, trust_xff=True) == "192.168.1.9"
 
 
 def test_global_cap_signals_flood_but_never_blocks_a_correct_password():

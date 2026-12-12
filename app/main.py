@@ -103,19 +103,16 @@ def login(request: Request, body: dict = Body(...)):
     if not access.password_usable(config.APP_PASSWORD):
         raise HTTPException(403, "Remote access is off. Set FBR_APP_PASSWORD (12+ characters) on the host "
                                  "computer and restart.")
-    key = access.throttle_key(_peer(request), request.headers)   # socket peer, not a spoofable header
-    if _throttle.locked(key):
-        raise HTTPException(429, "Too many wrong passwords from this device. Try again in 15 minutes.")
-    # Verify first, so a correct password is always accepted and never blocked by the global flood signal.
+    key = access.throttle_key(_peer(request), request.headers, trust_xff=config.TRUSTED_PROXY)
+    # Always verify: a correct password is accepted even from a locked or flooded key, so the throttle can
+    # never deny valid credentials. The lockout only changes the response to a WRONG guess (429 vs 401).
     if _throttle.check(key, str(body.get("password", "")), config.APP_PASSWORD):
         resp = JSONResponse({"ok": True})
         resp.set_cookie("fbr_auth", _new_session(), httponly=True, samesite="lax",
                         secure=_is_https(request), max_age=SESSION_TTL)
         return resp
-    # Wrong guess: it was just counted per-device and globally. If this device is now locked, or a flood is in
-    # progress, reject fast with 429 (no blocking sleep); otherwise a plain wrong-password 401.
     if _throttle.locked(key) or _throttle.globally_locked():
-        raise HTTPException(429, "Too many failed sign-ins right now. Try again shortly.")
+        raise HTTPException(429, "Too many failed sign-ins from this device. Try again in 15 minutes.")
     raise HTTPException(401, "Wrong password.")
 
 
