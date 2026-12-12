@@ -67,19 +67,22 @@ class Throttle:
         return [t for t in times if t > cutoff]
 
     def globally_locked(self) -> bool:
+        """A flood signal only. Callers use it to SLOW wrong guesses, never to reject a correct password,
+        so one shared counter can't deny valid credentials to everyone (that would be a DoS)."""
         with self._lock:
             self._global = self._recent(self._global)
             return len(self._global) >= self.global_max
 
     def locked(self, client: str) -> bool:
-        if self.globally_locked():
-            return True
+        """Per-client only. The key is the socket peer, so this locks the guessing device, not the operator."""
         with self._lock:
             recent = self._recent(self._failures.get(client, []))
             self._failures[client] = recent
             return len(recent) >= self.max_failures
 
     def check(self, client: str, given: str, expected: str) -> bool:
+        """A correct password is always accepted (unless this specific client is locked). Wrong guesses are
+        counted per-client and globally; the global counter never blocks a correct password."""
         if self.locked(client):
             return False
         ok = hmac.compare_digest(given.encode(), expected.encode())

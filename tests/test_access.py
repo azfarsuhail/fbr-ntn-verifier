@@ -57,11 +57,12 @@ def test_throttle_key_ignores_spoofed_header_from_real_peer():
     assert throttle_key("127.0.0.1", {}) in ("127.0.0.1", "local")
 
 
-def test_throttle_global_cap_blocks_distributed_guessing():
+def test_global_cap_signals_flood_but_never_blocks_a_correct_password():
     t = Throttle(max_failures=3, lockout=60, global_max=5)
-    # five different clients each guess once -> global cap trips, locking everyone
-    for i in range(5):
+    for i in range(5):                       # five clients each guess wrong once -> flood signal trips
         assert not t.check(f"ip-{i}", "wrong", "secret-password!")
     assert t.globally_locked()
-    assert t.locked("brand-new-ip")
-    assert not t.check("brand-new-ip", "secret-password!", "secret-password!")
+    # the global flood must NOT lock out valid credentials (that would be a DoS)
+    assert not t.locked("fresh-ip")
+    assert t.check("fresh-ip", "secret-password!", "secret-password!")   # correct password still accepted
+    assert not t.check("other-ip", "wrong", "secret-password!")          # wrong guesses still rejected

@@ -105,12 +105,14 @@ def login(request: Request, body: dict = Body(...)):
                                  "computer and restart.")
     key = access.throttle_key(_peer(request), request.headers)   # socket peer, not a spoofable header
     if _throttle.locked(key):
-        raise HTTPException(429, "Too many wrong passwords. Try again in 15 minutes.")
+        raise HTTPException(429, "Too many wrong passwords from this device. Try again in 15 minutes.")
     if _throttle.check(key, str(body.get("password", "")), config.APP_PASSWORD):
         resp = JSONResponse({"ok": True})
         resp.set_cookie("fbr_auth", _new_session(), httponly=True, samesite="lax",
                         secure=_is_https(request), max_age=SESSION_TTL)
         return resp
+    if _throttle.globally_locked():
+        time.sleep(1)  # slow a flood of wrong guesses; a correct password above was never delayed by this
     raise HTTPException(401, "Wrong password.")
 
 
