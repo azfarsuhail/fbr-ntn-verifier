@@ -510,7 +510,7 @@ def page_privacy():
     st.title("History and privacy")
     st.write(f"Everything is stored only on this computer, in `{config.DB_PATH}`. The app only goes online to "
              f"download FBR's public lists. Logs never contain full NTNs or CNICs. People using the app through "
-             f"Cloudflare Tunnel see the same data after signing in.")
+             f"another device (your network or Cloudflare Tunnel) see the same data after signing in.")
     if st.session_state.get("signed_in"):
         if st.button("Sign out", icon=":material/logout:"):
             log.info("Remote user signed out (%s)", access.client_id(st.context.headers))
@@ -605,7 +605,7 @@ def _throttle() -> access.Throttle:
 
 
 def require_access() -> None:
-    """Local browser passes. Anything through a tunnel or proxy needs FBR_APP_PASSWORD."""
+    """This computer's browser passes. Other devices (LAN, tunnel, proxy) need FBR_APP_PASSWORD."""
     headers = st.context.headers
     if access.is_local(headers, st.context.ip_address) or st.session_state.get("signed_in"):
         return
@@ -613,7 +613,7 @@ def require_access() -> None:
     if not access.password_usable(config.APP_PASSWORD):
         log.warning("Refused remote access from %s: FBR_APP_PASSWORD is not set", client)
         st.title("Remote access is off")
-        st.write("This app holds taxpayer data, so it can only be opened through a tunnel once a password is set. "
+        st.write("This app holds taxpayer data, so other devices can only open it once a password is set. "
                  f"On the computer running it, add `FBR_APP_PASSWORD` (at least {access.MIN_PASSWORD_LENGTH} "
                  "characters) to the `.env` file and restart the app.")
         st.stop()
