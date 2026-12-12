@@ -12,3 +12,9 @@ data/atl_sales_tax/*
 exports/*
 !exports/.gitkeep
 .playwright-mcp/
+
+# iris_bot: taxpayer data and evidence must never be committed
+iris_bot/pdfs/*
+!iris_bot/pdfs/.gitkeep
+iris_bot/**/*_verified.xlsx
+*_verified.xlsx

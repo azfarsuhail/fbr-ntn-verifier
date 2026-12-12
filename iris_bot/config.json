@@ -1,0 +1,19 @@
+{
+  "iris_url": "https://iris.fbr.gov.pk/#verifications",
+  "pdf_dir": "pdfs",
+  "output_suffix": "_verified",
+  "min_delay_seconds": 1.5,
+  "max_delay_seconds": 3.0,
+  "captcha_max_attempts": 5,
+  "nav_timeout_seconds": 60,
+  "result_timeout_seconds": 45,
+  "dummy_ids": [
+    "0000000", "00000000", "0000000000000",
+    "1111111", "11111111", "1111111111111",
+    "1234567", "12345678", "1234567890123",
+    "9999999", "99999999", "9999999999999",
+    "7777777", "8888888", "0123456",
+    "0000000000", "1234567891011"
+  ],
+  "dummy_names": ["n/a", "na", "null", "none", "nil", "-", "--", "test", "dummy", "xxxxx"]
+}

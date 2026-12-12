@@ -1,0 +1,4 @@
+# Standalone deps for iris_bot (in addition to the repo's requirements.txt)
+playwright>=1.40
+pandas>=2.2
+openpyxl>=3.1
