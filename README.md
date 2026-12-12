@@ -117,6 +117,26 @@ at most 20 MB. The log records:
 
 Full NTNs and CNICs are never logged. To get more detail, set `FBR_LOG_LEVEL=DEBUG` in `.env`.
 
+### Use from other devices on your network
+
+By default the app listens only on this computer. To open it from a phone or laptop on the same Wi-Fi/LAN:
+
+1. Set `FBR_APP_PASSWORD` in `.env` (at least 12 characters). Other devices must sign in with it. This
+   computer's own browser at `127.0.0.1` never asks.
+2. Start the app listening on the network:
+   ```powershell
+   streamlit run app.py --server.address 0.0.0.0
+   ```
+3. Find this computer's private IP (`ipconfig`, e.g. `192.168.10.9`) and open `http://<that-ip>:8501` on the
+   other device.
+
+Notes:
+* If Windows Firewall asks whether Python may accept connections, allow it. The rule is for Python, not this
+  app. If the network is marked **Public**, allow it there too, or switch the network to **Private**.
+* On a LAN the connection is plain HTTP, so the password and data cross the network unencrypted. Use it only on
+  a network you trust, or use the Cloudflare Tunnel below, which is HTTPS.
+* The app writes a warning to the log when it isn't bound to `127.0.0.1`, as a reminder that it is reachable.
+
 ### Remote access with Cloudflare Tunnel
 
 The app keeps listening on `127.0.0.1` only. `cloudflared`, running on the same computer, forwards the tunnel to
