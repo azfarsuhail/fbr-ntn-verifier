@@ -6,6 +6,7 @@ tab and the IRIS worker run on this machine.
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import secrets
 import socket
@@ -97,7 +98,7 @@ def whoami(request: Request):
 
 
 @app.post("/api/login")
-def login(request: Request, body: dict = Body(...)):
+async def login(request: Request, body: dict = Body(...)):
     if access.is_local(request.headers, _peer(request)):
         return {"ok": True}
     if not access.password_usable(config.APP_PASSWORD):
@@ -105,9 +106,13 @@ def login(request: Request, body: dict = Body(...)):
                                  "computer and restart.")
     key = access.throttle_key(_peer(request), request.headers,
                               trust_xff=config.TRUSTED_PROXY, trust_cf=config.BEHIND_CLOUDFLARE)
-    # Always verify first, so the throttle can never block valid credentials (no targeted-lockout DoS). The
-    # lockout only shapes the WRONG-guess response: a locked device or an active flood gets a fast 429 instead
-    # of a 401, which slows guessing without a blocking sleep and without denying a correct password.
+    # Progressive, result-independent cost applied BEFORE verifying: a key with recent failures (or an active
+    # flood) waits a growing delay. This is a real brake on guessing, not just an error-code change. It is
+    # awaited (not a blocking sleep, so no worker thread is tied up) and it delays rather than denies, so a
+    # correct password is never rejected because of it. A clean key waits 0 seconds.
+    delay = _throttle.backoff(key)
+    if delay:
+        await asyncio.sleep(delay)
     if _throttle.check(key, str(body.get("password", "")), config.APP_PASSWORD):
         resp = JSONResponse({"ok": True})
         resp.set_cookie("fbr_auth", _new_session(), httponly=True, samesite="lax",

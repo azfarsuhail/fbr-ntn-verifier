@@ -71,8 +71,9 @@ class Throttle:
     Kept server-wide so reloading the page doesn't reset it."""
 
     def __init__(self, max_failures: int = MAX_FAILURES, lockout: float = LOCKOUT_SECONDS,
-                 global_max: int = GLOBAL_MAX_FAILURES):
+                 global_max: int = GLOBAL_MAX_FAILURES, base_delay: float = 0.5, max_delay: float = 3.0):
         self.max_failures, self.lockout, self.global_max = max_failures, lockout, global_max
+        self.base_delay, self.max_delay = base_delay, max_delay
         self._failures: dict[str, list[float]] = {}
         self._global: list[float] = []
         self._lock = threading.Lock()
@@ -80,6 +81,21 @@ class Throttle:
     def _recent(self, times: list[float]) -> list[float]:
         cutoff = time.time() - self.lockout
         return [t for t in times if t > cutoff]
+
+    def recent_failures(self, client: str) -> int:
+        with self._lock:
+            recent = self._recent(self._failures.get(client, []))
+            self._failures[client] = recent
+            return len(recent)
+
+    def backoff(self, client: str) -> float:
+        """Seconds to wait before verifying, growing with this key's recent failures (0 for a clean key).
+        A result-independent cost that slows guessing; the caller awaits it without blocking a thread, and it
+        delays rather than denies, so a correct password is never rejected because of it."""
+        delay = min(self.max_delay, self.base_delay * self.recent_failures(client))
+        if self.globally_locked():
+            delay = max(delay, self.base_delay)
+        return delay
 
     def globally_locked(self) -> bool:
         """A flood signal only. Callers use it to SLOW wrong guesses, never to reject a correct password,

@@ -47,7 +47,7 @@ def test_login_flood_returns_429_but_a_correct_password_still_works(monkeypatch)
     from services.access import Throttle
     monkeypatch.setattr(config, "APP_PASSWORD", TEST_PASSWORD)
     # high per-device cap so only the GLOBAL flood signal is exercised here
-    monkeypatch.setattr(appmain, "_throttle", Throttle(max_failures=100, lockout=60, global_max=2))
+    monkeypatch.setattr(appmain, "_throttle", Throttle(max_failures=100, lockout=60, global_max=2, base_delay=0))
     c = TestClient(app)
     assert c.post("/api/login", json={"password": "wrong"}).status_code == 401   # 1st wrong
     assert c.post("/api/login", json={"password": "wrong"}).status_code == 429   # flood tripped -> fast reject
@@ -59,7 +59,7 @@ def test_login_throttles_wrong_guesses_but_never_blocks_a_correct_password(monke
     import app.main as appmain
     from services.access import Throttle
     monkeypatch.setattr(config, "APP_PASSWORD", TEST_PASSWORD)
-    monkeypatch.setattr(appmain, "_throttle", Throttle(max_failures=2, lockout=60, global_max=100))
+    monkeypatch.setattr(appmain, "_throttle", Throttle(max_failures=2, lockout=60, global_max=100, base_delay=0))
     c = TestClient(app)
     assert c.post("/api/login", json={"password": "wrong"}).status_code == 401   # 1st wrong
     assert c.post("/api/login", json={"password": "wrong"}).status_code == 429   # device now locked: wrong -> 429

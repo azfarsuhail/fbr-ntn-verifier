@@ -85,3 +85,17 @@ def test_client_key_distinct_flag():
     assert client_key("127.0.0.1", {}) == ("127.0.0.1", False)                # loopback, no proxy proof: shared
     assert client_key("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}) == ("127.0.0.1", False)
     assert client_key("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}, trust_xff=True) == ("203.0.113.7", True)
+
+
+def test_backoff_grows_with_failures_and_is_zero_on_a_clean_key():
+    t = Throttle(max_failures=10, lockout=60, base_delay=0.5, max_delay=2.0)
+    assert t.backoff("k") == 0.0                      # clean key: no delay for a legitimate first attempt
+    t.check("k", "wrong", "pw"); assert t.backoff("k") == 0.5
+    t.check("k", "wrong", "pw"); assert t.backoff("k") == 1.0
+    for _ in range(10):
+        t.check("k", "wrong", "pw")
+    assert t.backoff("k") == 2.0                      # capped at max_delay
+    # an active global flood imposes at least base_delay even on a fresh key, but still only a delay
+    t2 = Throttle(global_max=1, base_delay=0.3)
+    t2.check("x", "wrong", "pw")
+    assert t2.globally_locked() and t2.backoff("fresh-key") == 0.3
