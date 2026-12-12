@@ -106,13 +106,16 @@ def login(request: Request, body: dict = Body(...)):
     key = access.throttle_key(_peer(request), request.headers)   # socket peer, not a spoofable header
     if _throttle.locked(key):
         raise HTTPException(429, "Too many wrong passwords from this device. Try again in 15 minutes.")
+    # Verify first, so a correct password is always accepted and never blocked by the global flood signal.
     if _throttle.check(key, str(body.get("password", "")), config.APP_PASSWORD):
         resp = JSONResponse({"ok": True})
         resp.set_cookie("fbr_auth", _new_session(), httponly=True, samesite="lax",
                         secure=_is_https(request), max_age=SESSION_TTL)
         return resp
-    if _throttle.globally_locked():
-        time.sleep(1)  # slow a flood of wrong guesses; a correct password above was never delayed by this
+    # Wrong guess: it was just counted per-device and globally. If this device is now locked, or a flood is in
+    # progress, reject fast with 429 (no blocking sleep); otherwise a plain wrong-password 401.
+    if _throttle.locked(key) or _throttle.globally_locked():
+        raise HTTPException(429, "Too many failed sign-ins right now. Try again shortly.")
     raise HTTPException(401, "Wrong password.")
 
 

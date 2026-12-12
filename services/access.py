@@ -39,12 +39,15 @@ def client_id(headers) -> str:
 
 
 def throttle_key(peer_ip: str | None, headers) -> str:
-    """A rate-limit key the caller cannot forge. The socket peer is authoritative; a forwarded client IP is
-    trusted only when the peer is a loopback proxy (e.g. cloudflared), which overwrites it with the real IP."""
-    if peer_ip in LOOPBACK_PEERS:
-        fwd = _get(headers, "Cf-Connecting-Ip") or _get(headers, "X-Forwarded-For").split(",")[0].strip()
-        return fwd or (peer_ip or "local")
-    return peer_ip
+    """A rate-limit key the caller cannot forge. The socket peer is authoritative. A forwarded client IP is
+    trusted only from a loopback peer that also carries Cloudflare's own Cf-Ray header: Cloudflare overwrites
+    Cf-Connecting-Ip with the real client IP, so it cannot be spoofed through it. A raw X-Forwarded-For (which
+    an untrusted upstream may pass through unchanged) is never trusted here."""
+    if peer_ip in LOOPBACK_PEERS and _get(headers, "Cf-Ray"):
+        cf = _get(headers, "Cf-Connecting-Ip").strip()
+        if cf:
+            return cf
+    return peer_ip or "local"
 
 
 def password_usable(password: str | None) -> bool:

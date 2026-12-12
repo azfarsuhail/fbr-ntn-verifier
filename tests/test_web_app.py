@@ -42,6 +42,19 @@ def test_remote_access_off_without_password(monkeypatch):
     assert anon.post("/api/login", json={"password": "anything"}).status_code == 403
 
 
+def test_login_flood_returns_429_but_a_correct_password_still_works(monkeypatch):
+    import app.main as appmain
+    from services.access import Throttle
+    monkeypatch.setattr(config, "APP_PASSWORD", TEST_PASSWORD)
+    # high per-device cap so only the GLOBAL flood signal is exercised here
+    monkeypatch.setattr(appmain, "_throttle", Throttle(max_failures=100, lockout=60, global_max=2))
+    c = TestClient(app)
+    assert c.post("/api/login", json={"password": "wrong"}).status_code == 401   # 1st wrong
+    assert c.post("/api/login", json={"password": "wrong"}).status_code == 429   # flood tripped -> fast reject
+    # the correct password is NOT denied by the global flood (no operator DoS)
+    assert c.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 200
+
+
 def test_logout_revokes_the_session(monkeypatch):
     monkeypatch.setattr(config, "APP_PASSWORD", TEST_PASSWORD)
     c = TestClient(app)

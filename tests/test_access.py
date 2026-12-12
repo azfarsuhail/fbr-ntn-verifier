@@ -46,15 +46,17 @@ def test_throttle_locks_out_after_failures():
     assert not t.locked("other-ip")
 
 
-def test_throttle_key_ignores_spoofed_header_from_real_peer():
+def test_throttle_key_only_trusts_cloudflare_header():
     from services.access import throttle_key
-    # direct LAN client: the socket peer is authoritative, a forged X-Forwarded-For is ignored
+    # direct LAN client: the socket peer is authoritative, forged headers are ignored
     assert throttle_key("192.168.1.50", {"X-Forwarded-For": "1.1.1.1"}) == "192.168.1.50"
-    assert throttle_key("203.0.113.7", {"Cf-Connecting-Ip": "9.9.9.9"}) == "203.0.113.7"
-    # loopback peer (cloudflared): the real client IP comes from the proxy header
-    assert throttle_key(None, {"Cf-Connecting-Ip": "203.0.113.7"}) == "203.0.113.7"
-    assert throttle_key("127.0.0.1", {"X-Forwarded-For": "203.0.113.7, 10.0.0.1"}) == "203.0.113.7"
-    assert throttle_key("127.0.0.1", {}) in ("127.0.0.1", "local")
+    assert throttle_key("203.0.113.7", {"Cf-Connecting-Ip": "9.9.9.9", "Cf-Ray": "x"}) == "203.0.113.7"
+    # loopback peer WITH Cloudflare's Cf-Ray: trust Cf-Connecting-Ip (Cloudflare overwrites it)
+    assert throttle_key(None, {"Cf-Ray": "abc", "Cf-Connecting-Ip": "203.0.113.7"}) == "203.0.113.7"
+    # loopback peer but NO Cf-Ray: a raw X-Forwarded-For or Cf-Connecting-Ip is NOT trusted
+    assert throttle_key("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}) == "127.0.0.1"
+    assert throttle_key("127.0.0.1", {"Cf-Connecting-Ip": "203.0.113.7"}) == "127.0.0.1"
+    assert throttle_key(None, {}) == "local"
 
 
 def test_global_cap_signals_flood_but_never_blocks_a_correct_password():
