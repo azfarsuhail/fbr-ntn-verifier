@@ -4,7 +4,54 @@ A local Windows app that checks up to 1,000 Pakistani NTNs/CNICs against **offic
 formatted Excel report and a CSV, and keeps the verification history in a local SQLite database.
 
 Everything runs on your computer. The only network traffic is downloading FBR's two public Active Taxpayer
-List files. The app never sends per-taxpayer requests to FBR, and it never sends taxpayer data anywhere.
+List files. The app never sends per-taxpayer requests to FBR for the bulk check, and it never sends taxpayer
+data anywhere.
+
+---
+
+## Web app (FastAPI) — start here
+
+The app now runs as a FastAPI web app with a plain HTML/CSS/JS front end, reachable from any phone, tablet or
+computer on your network. It has two tabs:
+
+- **Bulk ATL List Check** — the fast offline matcher: upload a list, pick the NTN/CNIC column, see stats,
+  filter and search, download the Excel or CSV report. Matches against FBR's downloadable lists. No CAPTCHA.
+- **IRIS Date & PDF Verification** — checks each taxpayer on FBR IRIS **as of a specific date** and saves
+  FBR's result as a PDF. A visible browser runs on the host; when a CAPTCHA appears it is shown in the web
+  page and **you type the 6 digits**. The CAPTCHA is read by a person, not by software.
+
+### Run it
+
+```powershell
+cd fbr-ntn-verifier
+.\.venv\Scripts\activate
+pip install -r requirements.txt
+python -m playwright install chromium
+python -m app.main
+```
+
+It binds to `0.0.0.0:8000` and prints your LAN URL on startup. Open `http://127.0.0.1:8000` on this computer,
+or `http://<this-pc-ip>:8000` from another device on the same network.
+
+- The IRIS tab opens a Chromium window **on the host computer** (FBR's firewall blocks hidden browsers), so
+  Tab 2 drives the machine running the server, while you read and type each CAPTCHA from any device's browser.
+- Progress, a live log, a results table, and downloads for the checkpointed `*_verified.xlsx` and a `.zip` of
+  the generated PDFs are all on the IRIS tab.
+
+### Project layout (web app)
+
+```
+app/
+  main.py            FastAPI routes for both tabs, LAN banner on startup
+  iris_worker.py     background IRIS worker; parks at each CAPTCHA for the web UI to answer
+  static/            index.html, styles.css, app.js (semantic HTML, vanilla JS)
+iris_bot/            IRIS form-filling, validation, Excel checkpoint, evidence PDF (see iris_bot/README.md)
+processors/ services/ database/   shared bulk-check engine, reused by both the web app and the CLI
+```
+
+The old Streamlit interface (`app.py`) still works but is **legacy**. It also has a few screens not yet in
+the web app (manual IRIS profile queue, logs viewer, history/delete, password-gated remote access, manual
+dataset file import). To run it: `pip install "streamlit>=1.40"` then `streamlit run app.py`.
 
 ---
 

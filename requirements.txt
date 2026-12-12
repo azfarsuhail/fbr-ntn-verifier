@@ -1,8 +1,20 @@
-streamlit>=1.40
+# Web app (FastAPI) and shared processing
+fastapi>=0.110
+uvicorn[standard]>=0.27
+python-multipart>=0.0.9
 pandas>=2.2
 openpyxl>=3.1
 xlrd>=2.0
 requests>=2.32
 pydantic>=2.7
 python-dotenv>=1.0
+
+# IRIS date/PDF tab (Tab 2) drives a real browser
+playwright>=1.40
+
+# Tests
 pytest>=8.0
+httpx>=0.27
+
+# Legacy Streamlit UI (app.py) is kept but is no longer the way to start the app.
+# Install it only if you want to run the old interface:  pip install "streamlit>=1.40"
