@@ -1,0 +1,319 @@
+"""FastAPI web app: Tab 1 bulk ATL list check, Tab 2 IRIS date/PDF verification (human CAPTCHA).
+
+Run:  python -m app.main         (binds 0.0.0.0:8000, prints the LAN URL)
+LAN devices open http://<this-pc-ip>:8000 . Tab 2 needs a password only through a tunnel/proxy; the bulk
+tab and the IRIS worker run on this machine.
+"""
+from __future__ import annotations
+
+import io
+import socket
+import sys
+import threading
+import uuid
+import zipfile
+from pathlib import Path
+
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import config  # noqa: E402
+from database import repository as repo  # noqa: E402
+from database.db import connect  # noqa: E402
+from database.models import DatasetType  # noqa: E402
+from processors import export_handler, file_handler  # noqa: E402
+from services import dataset_manager, verification_service  # noqa: E402
+from services.fbr_client import FbrSourceError  # noqa: E402
+from iris_bot import column_selector as cols  # noqa: E402
+from app import iris_worker  # noqa: E402
+
+STATIC = Path(__file__).resolve().parent / "static"
+LISTS = {DatasetType.INCOME_TAX_ATL: "Income Tax ATL", DatasetType.SALES_TAX_ATL: "Sales Tax ATL"}
+
+app = FastAPI(title="FBR NTN Verifier")
+
+# In-memory per-browser stores (LAN tool, small scale). Keyed by a session id the client sends back.
+_bulk: dict[str, dict] = {}       # session_id -> {df, run}
+_iris_uploads: dict[str, dict] = {}  # session_id -> {name, data, columns}
+_iris_job: dict[str, iris_worker.IrisJob | None] = {"job": None}  # single active IRIS job
+_ds_job: dict[str, object] = {"state": "idle", "messages": [], "running": False}
+
+
+# ----------------------------------------------------------------- Tab 1: bulk ATL
+
+@app.post("/api/bulk/upload")
+def bulk_upload(file: UploadFile = File(...)):
+    data = file.file.read()
+    try:
+        df = file_handler.read_input(file.filename, data)
+    except file_handler.InputFileError as e:
+        raise HTTPException(400, str(e))
+    sid = uuid.uuid4().hex
+    _bulk[sid] = {"df": df, "run": None}
+    ranking = file_handler.rank_identifier_columns(df)
+    return {
+        "session_id": sid,
+        "rows": len(df),
+        "columns": [{"name": c, "score": s} for c, s in ranking],
+        "detected": ranking[0][0] if ranking else None,
+        "preview": df.head(20).astype(str).to_dict(orient="records"),
+        "datasets": _datasets_info(),
+    }
+
+
+@app.post("/api/bulk/verify")
+def bulk_verify(body: dict = Body(...)):
+    sid = body.get("session_id")
+    store = _bulk.get(sid)
+    if not store:
+        raise HTTPException(404, "Upload a file first.")
+    column = body.get("column")
+    if column not in store["df"].columns:
+        raise HTTPException(400, "Choose a valid column.")
+    try:
+        mode = verification_service.Mode(body.get("mode", verification_service.Mode.ALL.value))
+    except ValueError:
+        mode = verification_service.Mode.ALL
+    opts = verification_service.Options(
+        income_tax=bool(body.get("income_tax", True)),
+        sales_tax=bool(body.get("sales_tax", True)),
+        profile=bool(body.get("profile", True)),
+        mode=mode,
+    )
+    conn = connect()
+    try:
+        run = verification_service.run(conn, store["df"], column, "web-upload", opts)
+    finally:
+        conn.close()
+    store["run"] = run
+    df = export_handler.to_dataframe(run.rows)
+    return {"stats": run.stats, "columns": list(df.columns),
+            "rows": df.astype(str).to_dict(orient="records")}
+
+
+@app.get("/api/bulk/export.{fmt}")
+def bulk_export(fmt: str, session_id: str):
+    store = _bulk.get(session_id)
+    if not store or not store["run"]:
+        raise HTTPException(404, "Run a check first.")
+    run = store["run"]
+    if fmt == "csv":
+        return Response(export_handler.build_csv(run.rows), media_type="text/csv",
+                        headers={"Content-Disposition": 'attachment; filename="Master Report.csv"'})
+    if fmt == "xlsx":
+        datasets = [dict(d) for t in LISTS if (d := _active(t))]
+        data = export_handler.build_excel(run.rows, run.stats, datasets)
+        return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": 'attachment; filename="Master Report.xlsx"'})
+    raise HTTPException(404, "Unknown format")
+
+
+# ----------------------------------------------------------------- Datasets
+
+def _active(t):
+    conn = connect()
+    try:
+        return repo.active_dataset(conn, t)
+    finally:
+        conn.close()
+
+
+def _datasets_info() -> list[dict]:
+    out = []
+    for t, name in LISTS.items():
+        d = _active(t)
+        out.append({"type": t.value, "name": name, "loaded": bool(d),
+                    "effective_date": d["effective_date"] if d else None,
+                    "record_count": d["record_count"] if d else 0,
+                    "downloaded_at": d["downloaded_at"] if d else None})
+    return out
+
+
+@app.get("/api/datasets")
+def datasets():
+    return {"datasets": _datasets_info(), "update": {"running": _ds_job["running"],
+            "state": _ds_job["state"], "messages": _ds_job["messages"]}}
+
+
+@app.post("/api/datasets/update")
+def datasets_update():
+    if _ds_job["running"]:
+        return {"ok": False, "message": "An update is already running."}
+    _ds_job.update(running=True, state="running", messages=[])
+    threading.Thread(target=_run_dataset_update, daemon=True).start()
+    return {"ok": True}
+
+
+def _run_dataset_update():
+    conn = connect()
+    try:
+        for t, name in LISTS.items():
+            try:
+                res = dataset_manager.refresh(conn, t)
+                _ds_job["messages"].append(res.message)
+            except (FbrSourceError, dataset_manager.DatasetError) as e:
+                _ds_job["messages"].append(f"{name} not updated: {e}")
+        _ds_job["state"] = "done"
+    finally:
+        conn.close()
+        _ds_job["running"] = False
+
+
+# ----------------------------------------------------------------- Tab 2: IRIS
+
+@app.post("/api/iris/upload")
+def iris_upload(file: UploadFile = File(...)):
+    data = file.file.read()
+    iris_worker.WORK_DIR.mkdir(parents=True, exist_ok=True)
+    preview = iris_worker.WORK_DIR / "._preview.xlsx"
+    preview.write_bytes(data)
+    try:
+        df = iris_worker.xl.read_input(preview)
+    except Exception as e:
+        raise HTTPException(400, f"Could not read file: {e}")
+    finally:
+        preview.unlink(missing_ok=True)
+    sid = uuid.uuid4().hex
+    _iris_uploads[sid] = {"name": file.filename, "data": data, "columns": list(df.columns)}
+    return {"session_id": sid, "columns": list(df.columns), "rows": len(df),
+            "preview": df.head(3).astype(str).to_dict(orient="records")}
+
+
+@app.post("/api/iris/start")
+def iris_start(body: dict = Body(...)):
+    if _iris_job["job"] and _iris_job["job"].state == "running":
+        raise HTTPException(409, "A verification run is already active. Stop it first.")
+    up = _iris_uploads.get(body.get("session_id"))
+    if not up:
+        raise HTTPException(404, "Upload a file first.")
+    id_cols = body.get("id_cols") or []
+    if not id_cols:
+        raise HTTPException(400, "Pick at least one ID column.")
+    import pandas as pd
+    df = pd.DataFrame(columns=up["columns"])
+    try:
+        sel = cols.Selection(id_columns=cols.resolve_columns(df, [str(c) for c in id_cols]))
+        fixed = (body.get("fixed_date") or "").strip()
+        date_col = (body.get("date_col") or "").strip()
+        if fixed:
+            iso = cols.parse_date(fixed)
+            if not iso:
+                raise HTTPException(400, f"Date '{fixed}' is not valid (use DD/MM/YYYY).")
+            sel.fixed_date = iso
+        elif date_col:
+            sel.date_column = cols.resolve_columns(df, [date_col])[0]
+        else:
+            raise HTTPException(400, "Pick a date column or enter a fixed date.")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    job = iris_worker.start_job(up["name"], up["data"], sel)
+    _iris_job["job"] = job
+    return {"ok": True}
+
+
+@app.post("/api/iris/stop")
+def iris_stop():
+    job = _iris_job["job"]
+    if job:
+        job.stop()
+    return {"ok": True}
+
+
+@app.get("/api/iris/status")
+def iris_status():
+    job = _iris_job["job"]
+    if not job:
+        return {"state": "idle"}
+    return job.snapshot()
+
+
+@app.get("/api/iris/captcha")
+def iris_captcha_image():
+    job = _iris_job["job"]
+    if not job or not job.snapshot()["captcha_pending"]:
+        raise HTTPException(404, "No CAPTCHA awaiting.")
+    return Response(job.captcha_image(), media_type="image/png",
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/iris/captcha")
+def iris_captcha_submit(body: dict = Body(...)):
+    job = _iris_job["job"]
+    if not job:
+        raise HTTPException(404, "No active run.")
+    text = iris_worker.CAPTCHA_SKIP if body.get("skip") else str(body.get("text", ""))
+    ok = job.submit_captcha(text)
+    return {"ok": ok}
+
+
+@app.get("/api/iris/download/excel")
+def iris_download_excel():
+    job = _iris_job["job"]
+    if not job or not job.out_path.exists():
+        raise HTTPException(404, "No output yet.")
+    return FileResponse(job.out_path, filename=job.out_path.name,
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.get("/api/iris/download/pdfs")
+def iris_download_pdfs():
+    job = _iris_job["job"]
+    names = {r["pdf"] for r in (job.snapshot()["results"] if job else []) if r.get("pdf")}
+    if not names:
+        raise HTTPException(404, "No PDFs generated yet.")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in sorted(names):
+            p = iris_worker.PDF_DIR / name
+            if p.exists():
+                z.write(p, arcname=name)
+    buf.seek(0)
+    return StreamingResponse(buf, media_type="application/zip",
+                             headers={"Content-Disposition": 'attachment; filename="iris_pdfs.zip"'})
+
+
+@app.get("/api/iris/download/pdf/{name}")
+def iris_download_pdf(name: str):
+    safe = Path(name).name  # strip any path components
+    p = iris_worker.PDF_DIR / safe
+    if not p.exists() or p.suffix.lower() != ".pdf":
+        raise HTTPException(404, "PDF not found.")
+    return FileResponse(p, filename=safe, media_type="application/pdf")
+
+
+# ----------------------------------------------------------------- static + startup
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return (STATIC / "index.html").read_text(encoding="utf-8")
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+def _lan_ip() -> str:
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+
+def main() -> None:
+    import uvicorn
+    ip = _lan_ip()
+    print("\n  FBR NTN Verifier (FastAPI)")
+    print(f"  This computer:   http://127.0.0.1:8000")
+    print(f"  On your network: http://{ip}:8000")
+    print("  Press Ctrl+C to stop.\n")
+    uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

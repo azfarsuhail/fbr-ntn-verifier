@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FBR NTN Verifier</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">FBR NTN Verifier</div>
+    <nav class="tabs" role="tablist">
+      <button class="tab is-active" data-tab="bulk" role="tab">Bulk ATL List Check</button>
+      <button class="tab" data-tab="iris" role="tab">IRIS Date &amp; PDF Verification</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- ================= TAB 1: BULK ================= -->
+    <section id="tab-bulk" class="panel is-active">
+      <div class="card" id="datasets-card">
+        <h2>FBR lists</h2>
+        <div id="datasets-list" class="dataset-list">Loading…</div>
+        <button id="btn-update-lists" class="btn">Update FBR lists</button>
+        <div id="datasets-msg" class="msg"></div>
+      </div>
+
+      <div class="card">
+        <h2>1. Upload a list</h2>
+        <p class="hint">Excel or CSV with a column of NTNs or CNICs, up to 1,000 rows.</p>
+        <input type="file" id="bulk-file" accept=".xlsx,.xls,.csv">
+        <div id="bulk-upload-msg" class="msg"></div>
+      </div>
+
+      <div class="card hidden" id="bulk-config-card">
+        <h2>2. Choose the column</h2>
+        <label>Column with NTNs or CNICs
+          <select id="bulk-column"></select>
+        </label>
+        <details>
+          <summary>Preview (first 20 rows)</summary>
+          <div class="table-wrap" id="bulk-preview"></div>
+        </details>
+        <h2>3. Run the check</h2>
+        <div class="toggles">
+          <label><input type="checkbox" id="opt-it" checked> Income Tax ATL</label>
+          <label><input type="checkbox" id="opt-st" checked> Sales Tax ATL</label>
+          <label><input type="checkbox" id="opt-profile" checked> Queue IRIS profile checks</label>
+        </div>
+        <label>Which records
+          <select id="bulk-mode">
+            <option>Verify all records</option>
+            <option>Verify only records missing data</option>
+            <option>Reprocess failed records</option>
+          </select>
+        </label>
+        <button id="btn-run" class="btn btn-primary">Run check</button>
+      </div>
+
+      <div class="card hidden" id="bulk-results-card">
+        <h2>Results</h2>
+        <div id="bulk-stats" class="stats"></div>
+        <div class="row">
+          <label>Filter
+            <select id="bulk-filter">
+              <option>All</option>
+              <option>Income tax active</option>
+              <option>Not on income tax ATL</option>
+              <option>Sales tax active</option>
+              <option>Unverified</option>
+              <option>Failed</option>
+            </select>
+          </label>
+          <label>Search <input type="search" id="bulk-search" placeholder="NTN, CNIC or name"></label>
+          <span class="spacer"></span>
+          <button id="btn-xlsx" class="btn btn-primary">Excel report</button>
+          <button id="btn-csv" class="btn">CSV</button>
+        </div>
+        <div class="table-wrap" id="bulk-results"></div>
+      </div>
+    </section>
+
+    <!-- ================= TAB 2: IRIS ================= -->
+    <section id="tab-iris" class="panel">
+      <div class="card">
+        <h2>IRIS date and PDF verification</h2>
+        <p class="hint">
+          Checks each taxpayer on FBR IRIS as of a specific date and saves FBR's result as a PDF.
+          A visible browser opens on this computer. When a CAPTCHA appears it is shown below and you type
+          the digits here. The 6 digit CAPTCHA is read by you, not by software.
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>1. Upload a list</h2>
+        <input type="file" id="iris-file" accept=".xlsx,.xls,.csv">
+        <div id="iris-upload-msg" class="msg"></div>
+      </div>
+
+      <div class="card hidden" id="iris-config-card">
+        <h2>2. Columns and date</h2>
+        <label>Primary ID column
+          <select id="iris-id1"></select>
+        </label>
+        <label>Fallback ID column (optional, used when primary is blank or dummy)
+          <select id="iris-id2"><option value="">(none)</option></select>
+        </label>
+        <fieldset>
+          <legend>Date to check</legend>
+          <label><input type="radio" name="iris-datemode" value="col" checked> Use a column:
+            <select id="iris-datecol"></select>
+          </label>
+          <label><input type="radio" name="iris-datemode" value="fixed"> One fixed date:
+            <input type="text" id="iris-fixeddate" placeholder="DD/MM/YYYY">
+          </label>
+        </fieldset>
+        <details>
+          <summary>Preview (first 3 rows)</summary>
+          <div class="table-wrap" id="iris-preview"></div>
+        </details>
+        <button id="btn-iris-start" class="btn btn-primary">Start verification</button>
+        <div id="iris-start-msg" class="msg"></div>
+      </div>
+
+      <div class="card hidden" id="iris-run-card">
+        <h2>Progress</h2>
+        <div class="stats" id="iris-stats"></div>
+        <div id="iris-current" class="current"></div>
+
+        <div id="iris-captcha" class="captcha hidden">
+          <h3>Type the CAPTCHA</h3>
+          <img id="iris-captcha-img" alt="CAPTCHA image" width="200" height="30">
+          <div class="row">
+            <input type="text" id="iris-captcha-input" inputmode="numeric" maxlength="6" placeholder="6 digits">
+            <button id="btn-captcha-submit" class="btn btn-primary">Submit</button>
+            <button id="btn-captcha-refresh" class="btn">New image</button>
+            <button id="btn-captcha-skip" class="btn btn-ghost">Skip row</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <button id="btn-iris-stop" class="btn">Stop</button>
+          <span class="spacer"></span>
+          <button id="btn-iris-xlsx" class="btn btn-primary">Download Excel</button>
+          <button id="btn-iris-pdfs" class="btn">Download PDFs (zip)</button>
+        </div>
+
+        <h3>Results</h3>
+        <div class="table-wrap" id="iris-results"></div>
+        <h3>Log</h3>
+        <pre id="iris-log" class="log"></pre>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
