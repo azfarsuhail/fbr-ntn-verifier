@@ -9,6 +9,7 @@ const el = (tag, props = {}, ...kids) => {
 };
 async function api(path, opts) {
   const r = await fetch(path, opts);
+  if (r.status === 401) { showLogin(); throw new Error("Sign in required."); }
   if (!r.ok) {
     let detail = r.statusText;
     try { detail = (await r.json()).detail || detail; } catch (_) {}
@@ -311,4 +312,41 @@ $("btn-captcha-skip").addEventListener("click", () => { submitCaptcha({ skip: tr
 $("btn-iris-xlsx").addEventListener("click", () => window.location = "/api/iris/download/excel");
 $("btn-iris-pdfs").addEventListener("click", () => window.location = "/api/iris/download/pdfs");
 
-loadDatasets();
+// -------------------- auth --------------------
+function showLogin(msg) {
+  $("login-overlay").classList.remove("hidden");
+  if (msg) $("login-err").textContent = msg;
+  $("login-pass").focus();
+}
+async function init() {
+  let who;
+  try { who = await (await fetch("/api/whoami")).json(); } catch (_) { return; }
+  if (who.authorized) { loadDatasets(); return; }
+  if (!who.password_set) {
+    $("login-msg").textContent =
+      "Remote access is off. Set FBR_APP_PASSWORD (12 or more characters) on the host computer and restart.";
+    $("login-pass").classList.add("hidden");
+    $("btn-login").classList.add("hidden");
+  }
+  showLogin();
+}
+async function doLogin() {
+  $("login-err").textContent = "";
+  const r = await fetch("/api/login", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password: $("login-pass").value }),
+  });
+  if (r.ok) {
+    $("login-overlay").classList.add("hidden");
+    $("login-pass").value = "";
+    loadDatasets();
+    return;
+  }
+  let detail = "Sign in failed.";
+  try { detail = (await r.json()).detail || detail; } catch (_) {}
+  $("login-err").textContent = detail;
+}
+$("btn-login").addEventListener("click", doLogin);
+$("login-pass").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); });
+
+init();

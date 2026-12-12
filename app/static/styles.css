@@ -96,6 +96,14 @@ td.s-Inactive, td.s-Failed, td.s-CaptchaFailed, td.s-Error { background: #faddda
   max-height: 260px; overflow: auto; font-size: 12px; white-space: pre-wrap;
 }
 details summary { cursor: pointer; color: var(--green); margin: 8px 0; }
+.overlay {
+  position: fixed; inset: 0; background: rgba(21, 36, 29, .55);
+  display: flex; align-items: center; justify-content: center; z-index: 100; padding: 20px;
+}
+.login-box { background: #fff; border-radius: var(--radius); padding: 24px; width: 100%; max-width: 360px; }
+.login-box h2 { margin-top: 0; }
+.login-box input { max-width: none; margin-bottom: 12px; }
+.login-box .btn { width: 100%; }
 @media (max-width: 560px) {
   .topbar { gap: 10px; }
   main { padding: 14px; }

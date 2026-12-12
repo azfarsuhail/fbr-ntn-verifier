@@ -12,11 +12,34 @@ from app.main import app
 from iris_bot import column_selector as cols
 
 
+TEST_PASSWORD = "test-password-123456"
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    # Point the app's DB at a throwaway file so tests never touch the real verification history.
+    # Throwaway DB so tests never touch real history; a known password so the auth gate can be passed.
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "web_test.db")
-    return TestClient(app)
+    monkeypatch.setattr(config, "APP_PASSWORD", TEST_PASSWORD)
+    c = TestClient(app)                 # the test peer is not loopback, so it must sign in
+    assert c.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 200
+    return c
+
+
+def test_unauthenticated_requests_are_refused(monkeypatch):
+    monkeypatch.setattr(config, "APP_PASSWORD", TEST_PASSWORD)
+    anon = TestClient(app)
+    assert anon.get("/api/datasets").status_code == 401
+    assert anon.get("/api/iris/status").status_code == 401
+    assert anon.post("/api/bulk/verify", json={"session_id": "x", "column": "y"}).status_code == 401
+    # wrong password does not authenticate
+    assert anon.post("/api/login", json={"password": "nope"}).status_code == 401
+
+
+def test_remote_access_off_without_password(monkeypatch):
+    monkeypatch.setattr(config, "APP_PASSWORD", "")      # not configured
+    anon = TestClient(app)
+    assert anon.get("/api/datasets").status_code == 401
+    assert anon.post("/api/login", json={"password": "anything"}).status_code == 403
 
 
 def _csv(text: str) -> dict:

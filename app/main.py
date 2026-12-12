@@ -6,6 +6,7 @@ tab and the IRIS worker run on this machine.
 """
 from __future__ import annotations
 
+import hmac
 import io
 import socket
 import sys
@@ -14,8 +15,8 @@ import uuid
 import zipfile
 from pathlib import Path
 
-from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -25,7 +26,7 @@ from database import repository as repo  # noqa: E402
 from database.db import connect  # noqa: E402
 from database.models import DatasetType  # noqa: E402
 from processors import export_handler, file_handler  # noqa: E402
-from services import dataset_manager, verification_service  # noqa: E402
+from services import access, dataset_manager, verification_service  # noqa: E402
 from services.fbr_client import FbrSourceError  # noqa: E402
 from iris_bot import column_selector as cols  # noqa: E402
 from app import iris_worker  # noqa: E402
@@ -34,6 +35,59 @@ STATIC = Path(__file__).resolve().parent / "static"
 LISTS = {DatasetType.INCOME_TAX_ATL: "Income Tax ATL", DatasetType.SALES_TAX_ATL: "Sales Tax ATL"}
 
 app = FastAPI(title="FBR NTN Verifier")
+
+# --- access control: this computer's browser passes; other devices (LAN/tunnel) need FBR_APP_PASSWORD ---
+_throttle = access.Throttle()
+AUTH_EXEMPT = {"/api/login", "/api/whoami"}
+
+
+def _peer(request: Request) -> str | None:
+    return request.client.host if request.client else None
+
+
+def _auth_token() -> str | None:
+    if not access.password_usable(config.APP_PASSWORD):
+        return None
+    return hmac.new(config.APP_PASSWORD.encode(), b"fbr-web-auth", "sha256").hexdigest()
+
+
+def _authorized(request: Request) -> bool:
+    if access.is_local(request.headers, _peer(request)):
+        return True
+    token = _auth_token()
+    return bool(token) and hmac.compare_digest(request.cookies.get("fbr_auth", ""), token)
+
+
+@app.middleware("http")
+async def _auth_gate(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path not in AUTH_EXEMPT and not _authorized(request):
+        return JSONResponse({"detail": "Sign in required."}, status_code=401)
+    return await call_next(request)
+
+
+@app.get("/api/whoami")
+def whoami(request: Request):
+    return {"authorized": _authorized(request),
+            "local": access.is_local(request.headers, _peer(request)),
+            "password_set": access.password_usable(config.APP_PASSWORD)}
+
+
+@app.post("/api/login")
+def login(request: Request, body: dict = Body(...)):
+    if access.is_local(request.headers, _peer(request)):
+        return {"ok": True}
+    if not access.password_usable(config.APP_PASSWORD):
+        raise HTTPException(403, "Remote access is off. Set FBR_APP_PASSWORD (12+ characters) on the host "
+                                 "computer and restart.")
+    client = access.client_id(request.headers)
+    if _throttle.locked(client):
+        raise HTTPException(429, "Too many wrong passwords. Try again in 15 minutes.")
+    if _throttle.check(client, str(body.get("password", "")), config.APP_PASSWORD):
+        resp = JSONResponse({"ok": True})
+        resp.set_cookie("fbr_auth", _auth_token(), httponly=True, samesite="lax", max_age=7 * 24 * 3600)
+        return resp
+    raise HTTPException(401, "Wrong password.")
 
 # In-memory per-browser stores (LAN tool, small scale). Keyed by a session id the client sends back.
 _bulk: dict[str, dict] = {}       # session_id -> {df, run}
@@ -311,6 +365,10 @@ def main() -> None:
     print("\n  FBR NTN Verifier (FastAPI)")
     print(f"  This computer:   http://127.0.0.1:8000")
     print(f"  On your network: http://{ip}:8000")
+    if access.password_usable(config.APP_PASSWORD):
+        print("  Other devices sign in with FBR_APP_PASSWORD. This computer does not need it.")
+    else:
+        print("  WARNING: FBR_APP_PASSWORD is not set, so other devices are refused. Set it in .env for LAN use.")
     print("  Press Ctrl+C to stop.\n")
     uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")
 
