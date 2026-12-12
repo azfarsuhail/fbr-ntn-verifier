@@ -25,6 +25,10 @@ LOG_LEVEL = os.getenv("FBR_LOG_LEVEL", "INFO").upper()
 # Required before the app can be used through Cloudflare Tunnel or any other proxy (12+ characters).
 APP_PASSWORD = os.getenv("FBR_APP_PASSWORD", "")
 
+# Set to 1/true to drop the password gate entirely: EVERY device that can reach this server gets in with no
+# sign-in. Only safe on a trusted private LAN — never expose such an instance to the internet or a tunnel.
+OPEN_ACCESS = os.getenv("FBR_OPEN_ACCESS", "").strip().lower() in ("1", "true", "yes")
+
 # Set to 1/true only when the app sits behind YOUR OWN reverse proxy that sets X-Forwarded-For. It lets the
 # login rate-limiter key on that header. Leave off otherwise, so a forwarded header is never trusted.
 TRUSTED_PROXY = os.getenv("FBR_TRUSTED_PROXY", "").strip().lower() in ("1", "true", "yes")

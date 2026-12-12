@@ -5,11 +5,23 @@ from pathlib import Path
 
 import pandas as pd
 
-# Columns the bot adds to a copy of the input sheet.
+# Columns the bot adds to a copy of the input sheet. Dynamic Profile_<extra> columns (from the "any extra
+# label" fallback) are created on the fly by record() and appended after these.
 RESULT_COLUMNS = [
-    "Used_Column", "Detected_Type", "Cleaned_ID", "Taxpayer_Name",
-    "Business_Name", "ATL_Status", "Verified_On_Date", "PDF_File", "Remarks",
+    "Used_Column", "Detected_Type", "Cleaned_ID",
+    # Active Taxpayer List (Income Tax)
+    "Registration_No", "Taxpayer_Name", "Business_Name", "ATL_Status", "Verified_On_Date",
+    "Filing_Status_Checking_Date", "ATL_PDF",
+    # Taxpayer Profile Inquiry
+    "Profile_Registration_No", "Profile_Reference_No", "Profile_Name", "Profile_Category",
+    "Profile_PP_REG_INC_No", "Profile_Email", "Profile_Cell", "Profile_Address", "Profile_Registered_On",
+    "Profile_Tax_Office", "Profile_Registration_Status", "Profile_Registered_For_Sales_Tax", "Profile_STRN",
+    "Profile_Branches_Count", "Profile_Business_Names", "Profile_Business_Addresses",
+    "Profile_Principal_Activities", "Profile_All_Branches", "Profile_PDF",
+    # meta
+    "Remarks", "Verified_At",
 ]
+HYPERLINK_COLUMNS = ("ATL_PDF", "Profile_PDF")  # rendered as clickable blue links on download
 _DONE = "__iris_done"  # internal flag column, dropped on save
 
 
@@ -39,7 +51,9 @@ def load_or_init(input_path: str | Path, out_path: Path) -> pd.DataFrame:
         for col in RESULT_COLUMNS:
             if col not in df.columns:
                 df[col] = ""
-        df[_DONE] = (df["ATL_Status"].fillna("").ne("") | df["Remarks"].fillna("").str.startswith("Skipped"))
+        # A row is done once record() stamped Verified_At — robust even for a Profile-only run (ATL_Status
+        # stays empty then). The Skipped fallback covers files written before Verified_At existed.
+        df[_DONE] = (df["Verified_At"].fillna("").ne("") | df["Remarks"].fillna("").str.startswith("Skipped"))
         return df
     df = read_input(input_path)
     for col in RESULT_COLUMNS:
@@ -53,8 +67,15 @@ def pending_indexes(df: pd.DataFrame) -> list[int]:
 
 
 def record(df: pd.DataFrame, i: int, **values) -> None:
+    from datetime import datetime
     for col, val in values.items():
+        if col not in df.columns:            # dynamic Profile_<extra> labels FBR may add
+            df[col] = ""
         df.at[i, col] = "" if val is None else str(val)
+    for meta, blank in (("Verified_At", ""), (_DONE, False)):
+        if meta not in df.columns:
+            df[meta] = blank
+    df.at[i, "Verified_At"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     df.at[i, _DONE] = True
 
 
@@ -64,3 +85,27 @@ def save(df: pd.DataFrame, out_path: Path) -> None:
     tmp = out_path.with_suffix(".tmp.xlsx")
     df.drop(columns=[_DONE], errors="ignore").to_excel(tmp, index=False)
     os.replace(tmp, out_path)
+
+
+def with_hyperlinks(out_path: Path) -> bytes:
+    """Return the workbook's bytes with the PDF columns turned into clickable blue hyperlinks. The targets
+    are archive-relative ("pdfs/atl/...", "pdfs/profile/...") so links work inside the downloaded ZIP where
+    the sheet sits next to the pdfs/ folder."""
+    import io
+    from openpyxl import load_workbook
+    wb = load_workbook(out_path)
+    ws = wb.active
+    header = {ws.cell(1, c).value: c for c in range(1, ws.max_column + 1)}
+    for name in HYPERLINK_COLUMNS:
+        col = header.get(name)
+        if not col:
+            continue
+        for r in range(2, ws.max_row + 1):
+            cell = ws.cell(r, col)
+            target = (cell.value or "").strip() if isinstance(cell.value, str) else ""
+            if target:
+                cell.hyperlink = target
+                cell.style = "Hyperlink"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

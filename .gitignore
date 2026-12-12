@@ -21,3 +21,6 @@ iris_bot/**/*_verified.xlsx
 
 # iris_bot web uploads and checkpoints (taxpayer data)
 iris_bot/work/
+
+# Serena tooling
+.serena/

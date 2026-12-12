@@ -16,9 +16,19 @@ computer on your network. It has two tabs:
 
 - **Bulk ATL List Check** — the fast offline matcher: upload a list, pick the NTN/CNIC column, see stats,
   filter and search, download the Excel or CSV report. Matches against FBR's downloadable lists. No CAPTCHA.
-- **IRIS Date & PDF Verification** — checks each taxpayer on FBR IRIS **as of a specific date** and saves
-  FBR's result as a PDF. A visible browser runs on the host; when a CAPTCHA appears it is shown in the web
-  page and **you type the 6 digits**. The CAPTCHA is read by a person, not by software.
+- **IRIS Date & PDF Verification** — for each valid NTN/CNIC, runs either or both of two IRIS checks
+  (tick the boxes under the file upload; both on by default):
+  - **Active Taxpayer List (Income Tax)** — filing status **as of a date** from your sheet
+    (Active / Inactive / Not Found), plus Registration No, Name, Business Name and the status-check date.
+  - **Taxpayer Profile Inquiry** — the full profile (reference no, category, email, cell, address, registered
+    on, tax office, registration status, …) and every Business / Branch row.
+
+  Each check saves FBR's **own** printout as a PDF under `pdfs/atl/…` and `pdfs/profile/…`, and the
+  `*_verified.xlsx` gets clickable `ATL_PDF` / `Profile_PDF` hyperlink columns. A visible browser runs on
+  the host; when a CAPTCHA appears it is shown in the web page and **you type the 6 digits** — read by a
+  person, not by software. Run controls: **Pause / Resume / Stop**, a **Clear unfinished data** button, and
+  **Download Complete ZIP** (the hyperlinked sheet next to the `pdfs/` folder, so every link opens the right
+  PDF on any computer).
 
 ### Run it
 
@@ -37,6 +47,18 @@ or `http://<this-pc-ip>:8000` from another device on the same network.
   Tab 2 drives the machine running the server, while you read and type each CAPTCHA from any device's browser.
 - Progress, a live log, a results table, and downloads for the checkpointed `*_verified.xlsx` and a `.zip` of
   the generated PDFs are all on the IRIS tab.
+
+### Access from other devices
+
+The computer running the server always gets in. For other devices on the network, set one of these in a
+`.env` file next to `config.py`:
+
+- `FBR_APP_PASSWORD=<12+ chars>` — other devices sign in once with this password (the default, fail-closed:
+  with no password set, remote devices are refused).
+- `FBR_OPEN_ACCESS=1` — **no password at all**; anyone who can reach the server is in. Only use this on a
+  **trusted private LAN** — never behind a Cloudflare tunnel or any internet-facing proxy.
+
+`.env` is git-ignored; credentials never get committed.
 
 ### Project layout (web app)
 

@@ -93,6 +93,8 @@ def run(args) -> int:
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=args.headless)
         context = browser.new_context()   # explicit context so the PDF step can open a second page
+        # Keep IRIS's printer icon from popping an OS dialog / closing its print window before save_pdf reads it.
+        context.add_init_script("window.print = () => {}; window.close = () => {};")
         page = context.new_page()
         iris.open_form(page, cfg["iris_url"], cfg["nav_timeout_seconds"])
         try:

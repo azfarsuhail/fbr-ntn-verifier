@@ -15,6 +15,8 @@ class Selection:
     id_columns: list[str] = field(default_factory=list)   # priority order
     date_column: str | None = None                        # column holding per-row dates
     fixed_date: str | None = None                         # single ISO date for all rows
+    do_atl: bool = True                                   # run Active Taxpayer List (Income Tax)
+    do_profile: bool = True                               # run Taxpayer Profile Inquiry
 
 
 def preview_columns(df: pd.DataFrame, rows: int = 2) -> list[tuple[int, str, list[str]]]:
@@ -37,6 +39,8 @@ def parse_date(value: str) -> str | None:
     s = (value or "").strip()
     if not s:
         return None
+    # pandas reads real Excel date cells (dtype=str) as "YYYY-MM-DD HH:MM:SS"; drop the time tail.
+    s = re.sub(r"[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$", "", s)
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         return s
     for fmt in _DATE_FORMATS:

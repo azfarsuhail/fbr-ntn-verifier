@@ -97,6 +97,15 @@
         <h2>1. Upload a list</h2>
         <input type="file" id="iris-file" accept=".xlsx,.xls,.csv">
         <div id="iris-upload-msg" class="msg"></div>
+        <fieldset>
+          <legend>Verifications to run</legend>
+          <label><input type="checkbox" id="iris-do-atl" checked> Active Taxpayer List (Income Tax) — needs a date</label>
+          <label><input type="checkbox" id="iris-do-profile" checked> Taxpayer Profile Inquiry — full profile + PDF</label>
+        </fieldset>
+        <div class="row">
+          <button id="btn-iris-clear" class="btn btn-ghost">Clear unfinished data</button>
+        </div>
+        <div id="iris-clear-msg" class="msg"></div>
       </div>
 
       <div class="card hidden" id="iris-config-card">
@@ -107,8 +116,8 @@
         <label>Fallback ID column (optional, used when primary is blank or dummy)
           <select id="iris-id2"><option value="">(none)</option></select>
         </label>
-        <fieldset>
-          <legend>Date to check</legend>
+        <fieldset id="iris-date-fieldset">
+          <legend>Date to check (ATL only)</legend>
           <label><input type="radio" name="iris-datemode" value="col" checked> Use a column:
             <select id="iris-datecol"></select>
           </label>
@@ -141,9 +150,12 @@
         </div>
 
         <div class="row">
+          <button id="btn-iris-pause" class="btn">Pause</button>
+          <button id="btn-iris-resume" class="btn hidden">Resume</button>
           <button id="btn-iris-stop" class="btn">Stop</button>
           <span class="spacer"></span>
-          <button id="btn-iris-xlsx" class="btn btn-primary">Download Excel</button>
+          <button id="btn-iris-bundle" class="btn btn-primary">Download Complete ZIP (Excel + PDFs)</button>
+          <button id="btn-iris-xlsx" class="btn">Download Excel</button>
           <button id="btn-iris-pdfs" class="btn">Download PDFs (zip)</button>
         </div>
 

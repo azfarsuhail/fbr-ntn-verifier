@@ -211,13 +211,20 @@ $("iris-file").addEventListener("change", async (e) => {
   }
 });
 
+$("iris-do-atl").addEventListener("change", () => {
+  $("iris-date-fieldset").style.display = $("iris-do-atl").checked ? "" : "none";
+});
+
 $("btn-iris-start").addEventListener("click", async () => {
   const idCols = [$("iris-id1").value];
   if ($("iris-id2").value) idCols.push($("iris-id2").value);
-  const mode = document.querySelector('input[name="iris-datemode"]:checked').value;
-  const body = { session_id: irisSession, id_cols: idCols };
-  if (mode === "fixed") body.fixed_date = $("iris-fixeddate").value;
-  else body.date_col = $("iris-datecol").value;
+  const doAtl = $("iris-do-atl").checked, doProfile = $("iris-do-profile").checked;
+  const body = { session_id: irisSession, id_cols: idCols, do_atl: doAtl, do_profile: doProfile };
+  if (doAtl) {
+    const mode = document.querySelector('input[name="iris-datemode"]:checked').value;
+    if (mode === "fixed") body.fixed_date = $("iris-fixeddate").value;
+    else body.date_col = $("iris-datecol").value;
+  }
   $("iris-start-msg").className = "msg";
   $("iris-start-msg").textContent = "Starting the browser on the host computer...";
   try {
@@ -231,6 +238,24 @@ $("btn-iris-start").addEventListener("click", async () => {
   }
 });
 $("btn-iris-stop").addEventListener("click", () => jpost("/api/iris/stop", {}));
+$("btn-iris-pause").addEventListener("click", () => jpost("/api/iris/pause", {}));
+$("btn-iris-resume").addEventListener("click", () => jpost("/api/iris/resume", {}));
+$("btn-iris-clear").addEventListener("click", async () => {
+  if (!confirm("Delete the current/unfinished output sheet and all generated PDFs? This cannot be undone.")) return;
+  $("iris-clear-msg").className = "msg";
+  $("iris-clear-msg").textContent = "Clearing...";
+  try {
+    const d = await jpost("/api/iris/clear", {});
+    $("iris-clear-msg").className = "msg ok";
+    $("iris-clear-msg").textContent = `Cleared ${d.work} sheet(s) and ${d.pdfs} PDF(s). Upload a file to start fresh.`;
+    $("iris-run-card").classList.add("hidden");
+    $("iris-config-card").classList.add("hidden");
+    if (irisPoll) { clearInterval(irisPoll); irisPoll = null; }
+  } catch (err) {
+    $("iris-clear-msg").className = "msg err";
+    $("iris-clear-msg").textContent = err.message;
+  }
+});
 
 function startIrisPolling() {
   if (irisPoll) clearInterval(irisPoll);
@@ -246,14 +271,21 @@ async function refreshIris() {
     "Verified": c.verified || 0, "Skipped dummy": c.skipped_dummy || 0,
     "Failed": c.failed || 0, "Remaining": c.remaining || 0, "Total": s.total || 0,
   });
+  const running = !["done", "stopped", "error"].includes(s.state);
+  $("btn-iris-pause").classList.toggle("hidden", !running || s.paused);
+  $("btn-iris-resume").classList.toggle("hidden", !running || !s.paused);
+  $("btn-iris-stop").classList.toggle("hidden", !running);
   const cur = s.current || {};
-  $("iris-current").textContent = cur.row
-    ? `Row ${cur.row}: ${cur.type || ""} ${cur.id || ""}` : (s.state === "running" ? "Working..." : `State: ${s.state}`);
+  $("iris-current").textContent = s.paused ? `Paused (row ${cur.row || "-"})`
+    : (cur.row ? `Row ${cur.row}: ${cur.type || ""} ${cur.id || ""}`
+               : (s.state === "running" ? "Working..." : `State: ${s.state}`));
 
   renderCaptcha(s);
 
-  const cols = ["row", "type", "id", "date", "status", "name", "pdf"];
-  const head = ["Row", "Type", "ID", "Date", "Status", "Name", "PDF"];
+  const cols = ["row", "type", "id", "status", "date", "registration", "name", "business", "checking_date",
+                "profile_name", "profile_category", "profile_status", "profile_branches", "atl_pdf", "profile_pdf"];
+  const head = ["Row", "Type", "ID", "ATL Status", "ATL Date", "Reg No", "Name", "Business", "Checking Date",
+                "Profile Name", "Category", "Profile Status", "Branches", "ATL PDF", "Profile PDF"];
   const box = $("iris-results"); box.textContent = "";
   const table = el("table");
   table.append(headRow(head));
@@ -261,13 +293,14 @@ async function refreshIris() {
   for (const r of s.results) {
     const tr = el("tr");
     cols.forEach((k) => {
-      if (k === "pdf") {
+      if (k === "atl_pdf" || k === "profile_pdf") {
         const td = el("td");
-        if (r.pdf) td.append(el("a", { href: `/api/iris/download/pdf/${encodeURIComponent(r.pdf)}`, textContent: "PDF", target: "_blank" }));
+        if (r[k]) td.append(el("a", { href: `/api/iris/download/pdf/${r[k]}`,
+          textContent: k === "atl_pdf" ? "ATL PDF" : "Profile PDF", target: "_blank" }));
         tr.append(td);
       } else {
         const td = el("td", { textContent: r[k] == null ? "" : String(r[k]) });
-        if (k === "status") td.className = sClass(r.status);
+        if (k === "status" || k === "profile_status") td.className = sClass(r[k]);
         tr.append(td);
       }
     });
@@ -309,6 +342,7 @@ $("btn-captcha-submit").addEventListener("click", () => {
 $("iris-captcha-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("btn-captcha-submit").click(); });
 $("btn-captcha-refresh").addEventListener("click", () => submitCaptcha({ text: "" }));
 $("btn-captcha-skip").addEventListener("click", () => { submitCaptcha({ skip: true }); $("iris-captcha").classList.add("hidden"); });
+$("btn-iris-bundle").addEventListener("click", () => window.location = "/api/iris/download/bundle");
 $("btn-iris-xlsx").addEventListener("click", () => window.location = "/api/iris/download/excel");
 $("btn-iris-pdfs").addEventListener("click", () => window.location = "/api/iris/download/pdfs");
 
