@@ -1,9 +1,14 @@
 """Read the input sheet, append result columns, and checkpoint after every row with resume."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pandas as pd
+
+# Only our own generated evidence paths may become clickable links — never an arbitrary value an uploaded
+# sheet carried in a PDF column (which could be a file://, UNC \\host\share, or http:// link).
+_SAFE_PDF_LINK = re.compile(r"pdfs/(atl|profile)/[A-Za-z0-9_.\-]+\.pdf")
 
 # Columns the bot adds to a copy of the input sheet. Dynamic Profile_<extra> columns (from the "any extra
 # label" fallback) are created on the fly by record() and appended after these.
@@ -103,7 +108,7 @@ def with_hyperlinks(out_path: Path) -> bytes:
         for r in range(2, ws.max_row + 1):
             cell = ws.cell(r, col)
             target = (cell.value or "").strip() if isinstance(cell.value, str) else ""
-            if target:
+            if target and _SAFE_PDF_LINK.fullmatch(target):   # ignore anything that isn't our own PDF path
                 cell.hyperlink = target
                 cell.style = "Hyperlink"
     buf = io.BytesIO()

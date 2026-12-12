@@ -263,3 +263,24 @@ def test_parse_labeled_collapses_multiline_address():
     got = iris._parse_labeled(text, iris._PROFILE_LABELS)
     assert got["Registered_On"] == "17-OCT-2024"
     assert got["Address"] == "Plot # D 234, Federal B Area, Karachi"
+
+
+def test_with_hyperlinks_refuses_injected_link_values(tmp_path):
+    # An uploaded sheet could carry a hostile value in a PDF column; only our own pdfs/ paths may be linked.
+    import io
+    from openpyxl import load_workbook
+    out = tmp_path / "evil.xlsx"
+    pd.DataFrame({
+        "Cleaned_ID": ["1", "2", "3"],
+        "ATL_PDF": ["pdfs/atl/0001_1_2026-01-01_Active.pdf",   # safe -> linked
+                    r"\\attacker\share\pwn.pdf",                 # UNC -> rejected
+                    "file:///C:/Windows/System32/calc.exe"],     # file:// -> rejected
+        "Profile_PDF": ["http://evil.example/x.pdf", "", ""],    # http -> rejected
+        "Verified_At": ["x", "x", "x"],
+    }).to_excel(out, index=False)
+    ws = load_workbook(io.BytesIO(xl.with_hyperlinks(out))).active
+    h = {ws.cell(1, c).value: c for c in range(1, ws.max_column + 1)}
+    assert ws.cell(2, h["ATL_PDF"]).hyperlink is not None          # our path is linked
+    assert ws.cell(3, h["ATL_PDF"]).hyperlink is None              # UNC left as plain text
+    assert ws.cell(4, h["ATL_PDF"]).hyperlink is None              # file:// left as plain text
+    assert ws.cell(2, h["Profile_PDF"]).hyperlink is None          # http:// left as plain text
