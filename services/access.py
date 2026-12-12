@@ -38,22 +38,29 @@ def client_id(headers) -> str:
     return _get(headers, "Cf-Connecting-Ip") or _get(headers, "X-Forwarded-For").split(",")[0].strip() or "unknown"
 
 
+def client_key(peer_ip: str | None, headers, trust_xff: bool = False) -> tuple[str, bool]:
+    """Return (key, distinct). The key is a rate-limit key the caller cannot forge; distinct is True when it
+    identifies a single client, so the caller may fail closed (lock the device) without risking a shared-key
+    DoS. The socket peer is authoritative. A forwarded client IP is trusted, and treated as distinct, only
+    from a loopback peer and only when Cloudflare's own Cf-Ray header is present (Cloudflare overwrites
+    Cf-Connecting-Ip, so it can't be forged through it) or the operator has set FBR_TRUSTED_PROXY (trust_xff)
+    for their own reverse proxy. Otherwise clients behind a loopback proxy collapse to one shared bucket
+    (distinct False), which the caller must not fail closed on."""
+    if peer_ip not in LOOPBACK_PEERS:
+        return peer_ip, True                      # a direct socket peer is one client
+    if _get(headers, "Cf-Ray"):
+        cf = _get(headers, "Cf-Connecting-Ip").strip()
+        if cf:
+            return cf, True
+    if trust_xff:
+        xff = _get(headers, "X-Forwarded-For").split(",")[0].strip()
+        if xff:
+            return xff, True
+    return (peer_ip or "local"), False            # cannot tell clients apart: shared bucket
+
+
 def throttle_key(peer_ip: str | None, headers, trust_xff: bool = False) -> str:
-    """A rate-limit key the caller cannot forge. The socket peer is authoritative. A forwarded client IP is
-    trusted only from a loopback peer and only when: Cloudflare's own Cf-Ray header is present (Cloudflare
-    overwrites Cf-Connecting-Ip with the real client IP, so it can't be spoofed through it); or the operator
-    has set FBR_TRUSTED_PROXY (trust_xff) to opt into their own reverse proxy's X-Forwarded-For. Otherwise a
-    forwarded header is never trusted, so an untrusted upstream cannot forge the key."""
-    if peer_ip in LOOPBACK_PEERS:
-        if _get(headers, "Cf-Ray"):
-            cf = _get(headers, "Cf-Connecting-Ip").strip()
-            if cf:
-                return cf
-        if trust_xff:
-            xff = _get(headers, "X-Forwarded-For").split(",")[0].strip()
-            if xff:
-                return xff
-    return peer_ip or "local"
+    return client_key(peer_ip, headers, trust_xff)[0]
 
 
 def password_usable(password: str | None) -> bool:

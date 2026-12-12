@@ -55,6 +55,19 @@ def test_login_flood_returns_429_but_a_correct_password_still_works(monkeypatch)
     assert c.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 200
 
 
+def test_login_fails_closed_for_a_locked_device(monkeypatch):
+    # TestClient's peer is a distinct (non-loopback) key, so the device is locked fail-closed after its budget.
+    import app.main as appmain
+    from services.access import Throttle
+    monkeypatch.setattr(config, "APP_PASSWORD", TEST_PASSWORD)
+    monkeypatch.setattr(appmain, "_throttle", Throttle(max_failures=2, lockout=60, global_max=100))
+    c = TestClient(app)
+    assert c.post("/api/login", json={"password": "wrong"}).status_code == 401   # 1st wrong
+    assert c.post("/api/login", json={"password": "wrong"}).status_code == 429   # 2nd trips the device lock
+    # fail-closed: even the correct password is refused from this locked device (operator uses another path)
+    assert c.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 429
+
+
 def test_logout_revokes_the_session(monkeypatch):
     monkeypatch.setattr(config, "APP_PASSWORD", TEST_PASSWORD)
     c = TestClient(app)

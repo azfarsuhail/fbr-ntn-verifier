@@ -74,3 +74,12 @@ def test_global_cap_signals_flood_but_never_blocks_a_correct_password():
     assert not t.locked("fresh-ip")
     assert t.check("fresh-ip", "secret-password!", "secret-password!")   # correct password still accepted
     assert not t.check("other-ip", "wrong", "secret-password!")          # wrong guesses still rejected
+
+
+def test_client_key_distinct_flag():
+    from services.access import client_key
+    assert client_key("192.168.1.9", {}) == ("192.168.1.9", True)             # direct peer: distinct
+    assert client_key(None, {"Cf-Ray": "r", "Cf-Connecting-Ip": "203.0.113.7"}) == ("203.0.113.7", True)
+    assert client_key("127.0.0.1", {}) == ("127.0.0.1", False)                # loopback, no proxy proof: shared
+    assert client_key("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}) == ("127.0.0.1", False)
+    assert client_key("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}, trust_xff=True) == ("203.0.113.7", True)
