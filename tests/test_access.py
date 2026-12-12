@@ -44,3 +44,24 @@ def test_throttle_locks_out_after_failures():
     assert t.locked("ip")
     assert not t.check("ip", "secret-password!", "secret-password!")  # even the right password while locked
     assert not t.locked("other-ip")
+
+
+def test_throttle_key_ignores_spoofed_header_from_real_peer():
+    from services.access import throttle_key
+    # direct LAN client: the socket peer is authoritative, a forged X-Forwarded-For is ignored
+    assert throttle_key("192.168.1.50", {"X-Forwarded-For": "1.1.1.1"}) == "192.168.1.50"
+    assert throttle_key("203.0.113.7", {"Cf-Connecting-Ip": "9.9.9.9"}) == "203.0.113.7"
+    # loopback peer (cloudflared): the real client IP comes from the proxy header
+    assert throttle_key(None, {"Cf-Connecting-Ip": "203.0.113.7"}) == "203.0.113.7"
+    assert throttle_key("127.0.0.1", {"X-Forwarded-For": "203.0.113.7, 10.0.0.1"}) == "203.0.113.7"
+    assert throttle_key("127.0.0.1", {}) in ("127.0.0.1", "local")
+
+
+def test_throttle_global_cap_blocks_distributed_guessing():
+    t = Throttle(max_failures=3, lockout=60, global_max=5)
+    # five different clients each guess once -> global cap trips, locking everyone
+    for i in range(5):
+        assert not t.check(f"ip-{i}", "wrong", "secret-password!")
+    assert t.globally_locked()
+    assert t.locked("brand-new-ip")
+    assert not t.check("brand-new-ip", "secret-password!", "secret-password!")

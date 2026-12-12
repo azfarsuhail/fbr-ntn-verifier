@@ -30,8 +30,21 @@ def is_local(headers, peer_ip: str | None) -> bool:
     return host in LOCAL_HOSTS and not any(_get(headers, h) for h in PROXY_HEADERS)
 
 
+GLOBAL_MAX_FAILURES = 50  # across all clients in one lockout window: blunts a distributed/spoofed guessing flood
+
+
 def client_id(headers) -> str:
+    """Best-effort label for logging only. Not safe as a throttle key: these headers are client-settable."""
     return _get(headers, "Cf-Connecting-Ip") or _get(headers, "X-Forwarded-For").split(",")[0].strip() or "unknown"
+
+
+def throttle_key(peer_ip: str | None, headers) -> str:
+    """A rate-limit key the caller cannot forge. The socket peer is authoritative; a forwarded client IP is
+    trusted only when the peer is a loopback proxy (e.g. cloudflared), which overwrites it with the real IP."""
+    if peer_ip in LOOPBACK_PEERS:
+        fwd = _get(headers, "Cf-Connecting-Ip") or _get(headers, "X-Forwarded-For").split(",")[0].strip()
+        return fwd or (peer_ip or "local")
+    return peer_ip
 
 
 def password_usable(password: str | None) -> bool:
@@ -39,16 +52,30 @@ def password_usable(password: str | None) -> bool:
 
 
 class Throttle:
-    """Locks a client out after repeated wrong passwords. Kept server-wide so reloading the page doesn't reset it."""
+    """Locks a client out after repeated wrong passwords, plus a global cap so spoofed keys can't flood forever.
+    Kept server-wide so reloading the page doesn't reset it."""
 
-    def __init__(self, max_failures: int = MAX_FAILURES, lockout: float = LOCKOUT_SECONDS):
-        self.max_failures, self.lockout = max_failures, lockout
+    def __init__(self, max_failures: int = MAX_FAILURES, lockout: float = LOCKOUT_SECONDS,
+                 global_max: int = GLOBAL_MAX_FAILURES):
+        self.max_failures, self.lockout, self.global_max = max_failures, lockout, global_max
         self._failures: dict[str, list[float]] = {}
+        self._global: list[float] = []
         self._lock = threading.Lock()
 
-    def locked(self, client: str) -> bool:
+    def _recent(self, times: list[float]) -> list[float]:
+        cutoff = time.time() - self.lockout
+        return [t for t in times if t > cutoff]
+
+    def globally_locked(self) -> bool:
         with self._lock:
-            recent = [t for t in self._failures.get(client, []) if time.time() - t < self.lockout]
+            self._global = self._recent(self._global)
+            return len(self._global) >= self.global_max
+
+    def locked(self, client: str) -> bool:
+        if self.globally_locked():
+            return True
+        with self._lock:
+            recent = self._recent(self._failures.get(client, []))
             self._failures[client] = recent
             return len(recent) >= self.max_failures
 
@@ -56,10 +83,10 @@ class Throttle:
         if self.locked(client):
             return False
         ok = hmac.compare_digest(given.encode(), expected.encode())
-        if ok:
-            with self._lock:
+        with self._lock:
+            if ok:
                 self._failures.pop(client, None)
-        else:
-            with self._lock:
+            else:
                 self._failures.setdefault(client, []).append(time.time())
+                self._global.append(time.time())
         return ok

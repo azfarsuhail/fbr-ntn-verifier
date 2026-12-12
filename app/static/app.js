@@ -321,6 +321,7 @@ function showLogin(msg) {
 async function init() {
   let who;
   try { who = await (await fetch("/api/whoami")).json(); } catch (_) { return; }
+  if (who.authorized && !who.local) $("btn-logout").classList.remove("hidden");
   if (who.authorized) { loadDatasets(); return; }
   if (!who.password_set) {
     $("login-msg").textContent =
@@ -348,5 +349,9 @@ async function doLogin() {
 }
 $("btn-login").addEventListener("click", doLogin);
 $("login-pass").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); });
+$("btn-logout").addEventListener("click", async () => {
+  await fetch("/api/logout", { method: "POST" });
+  location.reload();
+});
 
 init();

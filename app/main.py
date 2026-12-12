@@ -6,11 +6,12 @@ tab and the IRIS worker run on this machine.
 """
 from __future__ import annotations
 
-import hmac
 import io
+import secrets
 import socket
 import sys
 import threading
+import time
 import uuid
 import zipfile
 from pathlib import Path
@@ -39,23 +40,45 @@ app = FastAPI(title="FBR NTN Verifier")
 # --- access control: this computer's browser passes; other devices (LAN/tunnel) need FBR_APP_PASSWORD ---
 _throttle = access.Throttle()
 AUTH_EXEMPT = {"/api/login", "/api/whoami"}
+SESSION_TTL = 7 * 24 * 3600
+_sessions: dict[str, float] = {}          # random token -> expiry epoch (server-side, so it can be revoked)
+_sessions_lock = threading.Lock()
 
 
 def _peer(request: Request) -> str | None:
     return request.client.host if request.client else None
 
 
-def _auth_token() -> str | None:
-    if not access.password_usable(config.APP_PASSWORD):
-        return None
-    return hmac.new(config.APP_PASSWORD.encode(), b"fbr-web-auth", "sha256").hexdigest()
+def _new_session() -> str:
+    token = secrets.token_urlsafe(32)
+    now = time.time()
+    with _sessions_lock:
+        for t, exp in list(_sessions.items()):   # prune expired
+            if exp <= now:
+                _sessions.pop(t, None)
+        _sessions[token] = now + SESSION_TTL
+    return token
+
+
+def _valid_session(token: str) -> bool:
+    if not token:
+        return False
+    with _sessions_lock:
+        exp = _sessions.get(token)
+        if exp and exp > time.time():
+            return True
+        _sessions.pop(token, None)
+        return False
+
+
+def _is_https(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
 
 
 def _authorized(request: Request) -> bool:
     if access.is_local(request.headers, _peer(request)):
         return True
-    token = _auth_token()
-    return bool(token) and hmac.compare_digest(request.cookies.get("fbr_auth", ""), token)
+    return _valid_session(request.cookies.get("fbr_auth", ""))
 
 
 @app.middleware("http")
@@ -80,14 +103,24 @@ def login(request: Request, body: dict = Body(...)):
     if not access.password_usable(config.APP_PASSWORD):
         raise HTTPException(403, "Remote access is off. Set FBR_APP_PASSWORD (12+ characters) on the host "
                                  "computer and restart.")
-    client = access.client_id(request.headers)
-    if _throttle.locked(client):
+    key = access.throttle_key(_peer(request), request.headers)   # socket peer, not a spoofable header
+    if _throttle.locked(key):
         raise HTTPException(429, "Too many wrong passwords. Try again in 15 minutes.")
-    if _throttle.check(client, str(body.get("password", "")), config.APP_PASSWORD):
+    if _throttle.check(key, str(body.get("password", "")), config.APP_PASSWORD):
         resp = JSONResponse({"ok": True})
-        resp.set_cookie("fbr_auth", _auth_token(), httponly=True, samesite="lax", max_age=7 * 24 * 3600)
+        resp.set_cookie("fbr_auth", _new_session(), httponly=True, samesite="lax",
+                        secure=_is_https(request), max_age=SESSION_TTL)
         return resp
     raise HTTPException(401, "Wrong password.")
+
+
+@app.post("/api/logout")
+def logout(request: Request):
+    with _sessions_lock:
+        _sessions.pop(request.cookies.get("fbr_auth", ""), None)
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie("fbr_auth")
+    return resp
 
 # In-memory per-browser stores (LAN tool, small scale). Keyed by a session id the client sends back.
 _bulk: dict[str, dict] = {}       # session_id -> {df, run}

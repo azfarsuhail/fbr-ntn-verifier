@@ -42,6 +42,15 @@ def test_remote_access_off_without_password(monkeypatch):
     assert anon.post("/api/login", json={"password": "anything"}).status_code == 403
 
 
+def test_logout_revokes_the_session(monkeypatch):
+    monkeypatch.setattr(config, "APP_PASSWORD", TEST_PASSWORD)
+    c = TestClient(app)
+    assert c.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 200
+    assert c.get("/api/datasets").status_code == 200       # signed in
+    assert c.post("/api/logout").status_code == 200
+    assert c.get("/api/datasets").status_code == 401       # token no longer valid server-side
+
+
 def _csv(text: str) -> dict:
     return {"file": ("clients.csv", io.BytesIO(text.encode()), "text/csv")}
 
