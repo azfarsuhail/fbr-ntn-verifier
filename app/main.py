@@ -103,20 +103,18 @@ def login(request: Request, body: dict = Body(...)):
     if not access.password_usable(config.APP_PASSWORD):
         raise HTTPException(403, "Remote access is off. Set FBR_APP_PASSWORD (12+ characters) on the host "
                                  "computer and restart.")
-    key, distinct = access.client_key(_peer(request), request.headers, trust_xff=config.TRUSTED_PROXY)
-    # Fail closed for an identified device: a locked key is the guessing device itself (the operator is local
-    # or holds a session, both of which skip login), so rejecting before the check cannot DoS the operator.
-    # For a shared/collapsed key we cannot fail closed safely, so we verify first and never block a correct
-    # password; the lockout then only changes the WRONG-guess response.
-    if distinct and _throttle.locked(key):
-        raise HTTPException(429, "Too many failed sign-ins from this device. Try again in 15 minutes.")
+    key = access.throttle_key(_peer(request), request.headers,
+                              trust_xff=config.TRUSTED_PROXY, trust_cf=config.BEHIND_CLOUDFLARE)
+    # Always verify first, so the throttle can never block valid credentials (no targeted-lockout DoS). The
+    # lockout only shapes the WRONG-guess response: a locked device or an active flood gets a fast 429 instead
+    # of a 401, which slows guessing without a blocking sleep and without denying a correct password.
     if _throttle.check(key, str(body.get("password", "")), config.APP_PASSWORD):
         resp = JSONResponse({"ok": True})
         resp.set_cookie("fbr_auth", _new_session(), httponly=True, samesite="lax",
                         secure=_is_https(request), max_age=SESSION_TTL)
         return resp
     if _throttle.locked(key) or _throttle.globally_locked():
-        raise HTTPException(429, "Too many failed sign-ins from this device. Try again in 15 minutes.")
+        raise HTTPException(429, "Too many failed sign-ins. Try again in 15 minutes.")
     raise HTTPException(401, "Wrong password.")
 
 

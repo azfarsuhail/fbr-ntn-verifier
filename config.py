@@ -29,6 +29,11 @@ APP_PASSWORD = os.getenv("FBR_APP_PASSWORD", "")
 # login rate-limiter key on that header. Leave off otherwise, so a forwarded header is never trusted.
 TRUSTED_PROXY = os.getenv("FBR_TRUSTED_PROXY", "").strip().lower() in ("1", "true", "yes")
 
+# Set to 1/true only when the app is actually deployed behind Cloudflare. Then, and only then, the login
+# rate-limiter trusts Cf-Connecting-Ip (which Cloudflare sets). Off by default, since any client can forge
+# Cloudflare headers when the app is reached directly.
+BEHIND_CLOUDFLARE = os.getenv("FBR_BEHIND_CLOUDFLARE", "").strip().lower() in ("1", "true", "yes")
+
 # Official FBR sources (verified 2026-12-11).
 # fbr.gov.pk "Download Active Taxpayer List (ATL)" page links these as Downloads/?id=3901 (IT) and id=77772 (ST),
 # which 301-redirect to the files below. No login or CAPTCHA is required on these public links.

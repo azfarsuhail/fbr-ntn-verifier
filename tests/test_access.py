@@ -49,18 +49,19 @@ def test_throttle_flags_locked_but_never_blocks_a_correct_password():
     assert not t.locked("other-ip")
 
 
-def test_throttle_key_only_trusts_cloudflare_header():
+def test_throttle_key_trusts_a_forwarded_header_only_when_the_proxy_is_declared():
     from services.access import throttle_key
     # direct LAN client: the socket peer is authoritative, forged headers are ignored
     assert throttle_key("192.168.1.50", {"X-Forwarded-For": "1.1.1.1"}) == "192.168.1.50"
     assert throttle_key("203.0.113.7", {"Cf-Connecting-Ip": "9.9.9.9", "Cf-Ray": "x"}) == "203.0.113.7"
-    # loopback peer WITH Cloudflare's Cf-Ray: trust Cf-Connecting-Ip (Cloudflare overwrites it)
-    assert throttle_key(None, {"Cf-Ray": "abc", "Cf-Connecting-Ip": "203.0.113.7"}) == "203.0.113.7"
-    # loopback peer but NO Cf-Ray: a raw X-Forwarded-For or Cf-Connecting-Ip is NOT trusted
-    assert throttle_key("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}) == "127.0.0.1"
-    assert throttle_key("127.0.0.1", {"Cf-Connecting-Ip": "203.0.113.7"}) == "127.0.0.1"
+    # Cf-Ray alone does NOT earn trust (any client can set it); only with FBR_BEHIND_CLOUDFLARE
+    assert throttle_key(None, {"Cf-Ray": "abc", "Cf-Connecting-Ip": "203.0.113.7"}) == "local"
+    assert throttle_key(None, {"Cf-Ray": "abc", "Cf-Connecting-Ip": "203.0.113.7"}, trust_cf=True) == "203.0.113.7"
+    # without Cf-Ray, Cf-Connecting-Ip is never trusted even when behind Cloudflare
+    assert throttle_key("127.0.0.1", {"Cf-Connecting-Ip": "203.0.113.7"}, trust_cf=True) == "127.0.0.1"
     assert throttle_key(None, {}) == "local"
     # X-Forwarded-For is trusted from a loopback peer only when the operator opts in (FBR_TRUSTED_PROXY)
+    assert throttle_key("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}) == "127.0.0.1"
     assert throttle_key("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}, trust_xff=True) == "203.0.113.7"
     assert throttle_key("192.168.1.9", {"X-Forwarded-For": "1.1.1.1"}, trust_xff=True) == "192.168.1.9"
 
@@ -79,7 +80,8 @@ def test_global_cap_signals_flood_but_never_blocks_a_correct_password():
 def test_client_key_distinct_flag():
     from services.access import client_key
     assert client_key("192.168.1.9", {}) == ("192.168.1.9", True)             # direct peer: distinct
-    assert client_key(None, {"Cf-Ray": "r", "Cf-Connecting-Ip": "203.0.113.7"}) == ("203.0.113.7", True)
+    assert client_key(None, {"Cf-Ray": "r", "Cf-Connecting-Ip": "203.0.113.7"}) == ("local", False)  # Cf not declared
+    assert client_key(None, {"Cf-Ray": "r", "Cf-Connecting-Ip": "203.0.113.7"}, trust_cf=True) == ("203.0.113.7", True)
     assert client_key("127.0.0.1", {}) == ("127.0.0.1", False)                # loopback, no proxy proof: shared
     assert client_key("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}) == ("127.0.0.1", False)
     assert client_key("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}, trust_xff=True) == ("203.0.113.7", True)
